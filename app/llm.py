@@ -45,6 +45,14 @@ class EmptyModelReply(Exception):
     """The model returned no usable text."""
 
 
+class ReplyIncomplete(Exception):
+    """The model stopped before finishing, for example at its token limit."""
+
+
+class ReplyBlocked(ReplyIncomplete):
+    """The provider's safety or content filters stopped the reply."""
+
+
 class ProviderConnectionError(Exception):
     """No complete answer came back from the provider."""
 
@@ -89,7 +97,7 @@ def generate(
     # classes). Translate them here so nothing else depends on the choice.
     # tests/test_provider_transport.py checks this against the real SDK.
     try:
-        return client.models.generate_content(
+        response = client.models.generate_content(
             model=MODEL_NAME,
             contents=contents,
             config=config,
@@ -100,6 +108,46 @@ def generate(
         raise ProviderConnectionError(type(exc).__name__) from exc
     except (json.JSONDecodeError, ValidationError) as exc:
         raise ProviderInvalidResponse(type(exc).__name__) from exc
+
+    _require_complete(response)
+
+    return response
+
+
+_BLOCKED_REASONS = {
+    types.FinishReason.SAFETY,
+    types.FinishReason.RECITATION,
+    types.FinishReason.BLOCKLIST,
+    types.FinishReason.PROHIBITED_CONTENT,
+    types.FinishReason.SPII,
+    types.FinishReason.MODEL_ARMOR,
+}
+
+
+def _require_complete(response: types.GenerateContentResponse | None) -> None:
+    """Accept only a reply the model finished normally.
+
+    A cut-off reply can look fine and still be wrong ("Your balance is 254"),
+    so anything other than STOP is refused, including reasons added later and
+    a missing reason. This runs before any tool call in the reply is used.
+    """
+    if response is None:
+        return
+
+    if response.prompt_feedback and response.prompt_feedback.block_reason:
+        raise ReplyBlocked("PROMPT_BLOCKED")
+
+    if not response.candidates:
+        return  # reply_text() reports a reply with no content.
+
+    reason = response.candidates[0].finish_reason
+
+    if reason == types.FinishReason.STOP:
+        return
+
+    # Only names this SDK defines are safe to log; the rest is provider text.
+    name = next((r.name for r in types.FinishReason if r == reason), "UNKNOWN")
+    raise (ReplyBlocked if reason in _BLOCKED_REASONS else ReplyIncomplete)(name)
 
 
 def function_calls(response: types.GenerateContentResponse | None) -> list[types.FunctionCall]:

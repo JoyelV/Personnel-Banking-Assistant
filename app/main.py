@@ -1,21 +1,33 @@
 import logging
+import unicodedata
 import uuid
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from google.genai import errors
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
+from pydantic_core import PydanticCustomError
+from starlette.exceptions import HTTPException
 
 from app.auth import AuthenticationError, get_current_customer_id
 from app.banking import BankingService
 from app.context import RequestContext
 from app.conversation import ConversationBusyError, store
+from app.limits import (
+    MAX_BODY_BYTES,
+    MAX_MESSAGE_CHARS,
+    SESSION_ID_PATTERN,
+    BodySizeLimitMiddleware,
+)
 from app.llm import (
     EmptyModelReply,
     ProviderConnectionError,
     ProviderInvalidResponse,
     ProviderTimeout,
+    ReplyBlocked,
+    ReplyIncomplete,
 )
 from app.mock_banking import MockBankingService
 from app.orchestrator import run_turn
@@ -38,22 +50,74 @@ def error_response(
     error_code: str,
     message: str,
     retry_after_seconds: int | None = None,
+    details: list[dict[str, str]] | None = None,
 ) -> JSONResponse:
     headers = {}
 
     if retry_after_seconds is not None:
         headers["Retry-After"] = str(retry_after_seconds)
 
+    error: dict = {"code": error_code, "message": message}
+
+    if details is not None:
+        error["details"] = details
+
     return JSONResponse(
         status_code=status_code,
-        content={
-            "error": {
-                "code": error_code,
-                "message": message,
-            }
-        },
+        content={"error": error},
         headers=headers,
     )
+
+
+# Closing the connection stops a client that is still sending the body.
+body_too_large = error_response(
+    413,
+    "REQUEST_TOO_LARGE",
+    f"The request body must be at most {MAX_BODY_BYTES} bytes.",
+)
+body_too_large.headers["Connection"] = "close"
+
+app.add_middleware(
+    BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES, rejection=body_too_large
+)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # FastAPI's default response repeats the rejected input; this one does not.
+    return error_response(
+        422,
+        "INVALID_REQUEST",
+        "The request is not valid.",
+        details=[
+            {
+                "field": (
+                    "body"
+                    if error["type"] == "json_invalid"
+                    else ".".join(str(part) for part in error["loc"][1:]) or "body"
+                ),
+                "message": error["msg"],
+            }
+            for error in exc.errors()
+        ],
+    )
+
+
+HTTP_ERRORS = {
+    400: ("INVALID_REQUEST", "The request could not be read."),
+    404: ("NOT_FOUND", "There is nothing at this address."),
+    405: ("METHOD_NOT_ALLOWED", "This address does not support that method."),
+}
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
+    code, message = HTTP_ERRORS.get(
+        exc.status_code, ("HTTP_ERROR", "The request could not be completed.")
+    )
+    response = error_response(exc.status_code, code, message)
+    response.headers.update(exc.headers or {})  # For example Allow on a 405.
+    return response
 
 
 @app.exception_handler(AuthenticationError)
@@ -72,15 +136,44 @@ async def authentication_failed(request: Request, exc: AuthenticationError) -> J
 
 
 class ChatRequest(BaseModel):
-    session_id: str
-    message: str
+    session_id: str = Field(pattern=SESSION_ID_PATTERN)
+    message: str = Field(max_length=MAX_MESSAGE_CHARS)
+
+    @field_validator("message")
+    @classmethod
+    def _has_readable_text(cls, message: str) -> str:
+        categories = {unicodedata.category(char) for char in message}
+
+        # Control characters other than line breaks and tabs, and half
+        # surrogate pairs, are never typed and break storage and encoding.
+        if "Cs" in categories or any(
+            unicodedata.category(char) == "Cc" and char not in "\n\r\t"
+            for char in message
+        ):
+            raise PydanticCustomError(
+                "invalid_characters", "Message contains invalid characters"
+            )
+
+        # Z: spaces. C: invisible characters, such as a zero-width space.
+        if all(category[0] in "ZC" for category in categories):
+            raise PydanticCustomError("blank", "Message must not be empty")
+
+        return message
 
 
 # OpenAPI documentation for the errors returned by error_response().
 # These models describe the response shape only; they are not used at runtime.
+class InvalidField(BaseModel):
+    field: str
+    message: str
+
+
 class ErrorDetail(BaseModel):
     code: str
     message: str
+    details: list[InvalidField] | None = Field(
+        default=None, description="Only for a 422: what to correct."
+    )
 
 
 class ErrorResponse(BaseModel):
@@ -115,11 +208,27 @@ CHAT_ERROR_RESPONSES = {
             "Code: CONVERSATION_BUSY."
         ),
     },
+    413: {
+        "model": ErrorResponse,
+        "description": (
+            f"The body is larger than {MAX_BODY_BYTES} bytes. "
+            "Code: REQUEST_TOO_LARGE."
+        ),
+    },
+    422: {
+        "model": ErrorResponse,
+        "description": (
+            "The body is not valid JSON, or a field is missing or invalid. "
+            "Code: INVALID_REQUEST."
+        ),
+    },
     502: {
         "model": ErrorResponse,
         "description": (
-            "The AI provider rejected the request or returned no usable reply. "
-            "Code: AI_SERVICE_ERROR."
+            "The AI provider gave no usable reply, and nothing was saved. Codes: "
+            "AI_SERVICE_ERROR, AI_RESPONSE_INCOMPLETE (the reply was cut off), "
+            "AI_RESPONSE_BLOCKED (a content filter stopped it; rephrase the "
+            "message rather than retrying)."
         ),
     },
     503: {
@@ -262,6 +371,24 @@ def chat(
             502,
             "AI_SERVICE_ERROR",
             "The assistant could not process your request. Please try again later.",
+        )
+
+    # ReplyBlocked first: it is a kind of ReplyIncomplete.
+    except ReplyBlocked as exc:
+        logger.warning("Gemini blocked the reply: reason=%s", exc)
+        return error_response(
+            502,
+            "AI_RESPONSE_BLOCKED",
+            "The assistant cannot answer this message. Please rephrase it.",
+        )
+
+    except ReplyIncomplete as exc:
+        logger.warning("Gemini did not finish the reply: reason=%s", exc)
+        return error_response(
+            502,
+            "AI_RESPONSE_INCOMPLETE",
+            "The assistant could not finish its answer. "
+            "Please try again or ask a simpler question.",
         )
 
     except EmptyModelReply:

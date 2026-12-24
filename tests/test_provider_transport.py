@@ -79,10 +79,10 @@ def drop_connection(handler):
     handler.close_connection = True
 
 
-def model_reply(*parts):
+def model_reply(*parts, finish_reason="STOP"):
     return {
         "candidates": [
-            {"content": {"role": "model", "parts": list(parts)}, "finishReason": "STOP"}
+            {"content": {"role": "model", "parts": list(parts)}, "finishReason": finish_reason}
         ]
     }
 
@@ -219,6 +219,21 @@ def test_connection_refused(client_no_raise, use_real_sdk, all_logs):
             id="reply-wrong-shape",
         ),
         pytest.param(reply(200, {}), 502, "AI_SERVICE_ERROR", id="reply-empty"),
+        pytest.param(
+            reply(200, model_reply({"text": "Your bal"}, finish_reason="MAX_TOKENS")),
+            502, "AI_RESPONSE_INCOMPLETE",
+            id="reply-truncated",
+        ),
+        pytest.param(
+            reply(200, model_reply({"text": "Your bal"}, finish_reason="SAFETY")),
+            502, "AI_RESPONSE_BLOCKED",
+            id="reply-blocked",
+        ),
+        pytest.param(
+            reply(200, {"promptFeedback": {"blockReason": "SAFETY"}}),
+            502, "AI_RESPONSE_BLOCKED",
+            id="prompt-blocked",
+        ),
         pytest.param(provider_failure(429), 503, "AI_SERVICE_BUSY", id="http-429"),
         pytest.param(provider_failure(400), 502, "AI_SERVICE_ERROR", id="http-400"),
         pytest.param(provider_failure(503), 503, "AI_SERVICE_UNAVAILABLE", id="http-503"),

@@ -90,6 +90,8 @@ The current implementation includes:
 
 \- Conversations isolated per customer
 
+\- Request limits and consistent errors ([docs/errors.md](docs/errors.md))
+
 \- In-memory conversation sessions
 
 \- Transaction analysis through the AI agent

@@ -69,16 +69,24 @@ def provider_error(error_class: type[errors.APIError], code: int) -> errors.APIE
     )
 
 
-def _model_response(parts: list[types.Part]) -> types.GenerateContentResponse:
+def _model_response(
+    parts: list[types.Part],
+    finish_reason: types.FinishReason | None = types.FinishReason.STOP,
+) -> types.GenerateContentResponse:
     return types.GenerateContentResponse(
         candidates=[
-            types.Candidate(content=types.Content(role="model", parts=parts))
+            types.Candidate(
+                content=types.Content(role="model", parts=parts),
+                finish_reason=finish_reason,
+            )
         ]
     )
 
 
-def text_response(text: str) -> types.GenerateContentResponse:
-    return _model_response([types.Part(text=text)])
+def text_response(
+    text: str, finish_reason: types.FinishReason | None = types.FinishReason.STOP
+) -> types.GenerateContentResponse:
+    return _model_response([types.Part(text=text)], finish_reason)
 
 
 def function_call_response(
