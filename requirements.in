@@ -1,0 +1,12 @@
+# Direct dependencies. After editing, regenerate the pinned files:
+#   uv pip compile --universal --python-version 3.13 requirements.in -o requirements.txt
+#   uv pip compile --universal --python-version 3.13 requirements-dev.in -o requirements-dev.txt
+fastapi
+uvicorn[standard]
+# A major version of this SDK can change the exceptions app/llm.py handles.
+# Run tests/test_provider_transport.py after upgrading it.
+google-genai>=3.12,<4
+# Imported by app/llm.py: the HTTP library google-genai uses.
+httpx2
+python-dotenv
+pydantic
