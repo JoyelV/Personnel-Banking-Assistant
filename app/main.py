@@ -1,7 +1,6 @@
 import logging
 import uuid
 
-import httpx
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from google.genai import errors
@@ -11,7 +10,12 @@ from app.auth import get_current_customer_id
 from app.banking import BankingService
 from app.context import RequestContext
 from app.conversation import ConversationBusyError, store
-from app.llm import EmptyModelReply
+from app.llm import (
+    EmptyModelReply,
+    ProviderConnectionError,
+    ProviderInvalidResponse,
+    ProviderTimeout,
+)
 from app.mock_banking import MockBankingService
 from app.orchestrator import run_turn
 from app.tools import ToolExecutor
@@ -85,7 +89,7 @@ CHAT_ERROR_RESPONSES = {
     502: {
         "model": ErrorResponse,
         "description": (
-            "The AI provider rejected the request or returned no reply. "
+            "The AI provider rejected the request or returned no usable reply. "
             "Code: AI_SERVICE_ERROR."
         ),
     },
@@ -199,8 +203,9 @@ def chat(request: ChatRequest):
             "The assistant could not process your request. Please try again later.",
         )
 
-    except httpx.TimeoutException as exc:
-        logger.warning("Gemini request timed out: %s", type(exc).__name__)
+    # These carry only the name of the original error, so they are safe to log.
+    except ProviderTimeout as exc:
+        logger.warning("Gemini request timed out: %s", exc)
         return error_response(
             503,
             "AI_SERVICE_TIMEOUT",
@@ -208,13 +213,21 @@ def chat(request: ChatRequest):
             UNAVAILABLE_RETRY_AFTER_SECONDS,
         )
 
-    except httpx.TransportError as exc:
-        logger.warning("Gemini network error: %s", type(exc).__name__)
+    except ProviderConnectionError as exc:
+        logger.warning("Gemini network error: %s", exc)
         return error_response(
             503,
             "AI_SERVICE_UNAVAILABLE",
             "The assistant is temporarily unavailable. Please try again shortly.",
             UNAVAILABLE_RETRY_AFTER_SECONDS,
+        )
+
+    except ProviderInvalidResponse as exc:
+        logger.error("Gemini returned an unreadable response: %s", exc)
+        return error_response(
+            502,
+            "AI_SERVICE_ERROR",
+            "The assistant could not process your request. Please try again later.",
         )
 
     except EmptyModelReply:

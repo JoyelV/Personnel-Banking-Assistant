@@ -1,10 +1,13 @@
 """Gemini gateway: one model request, with automatic function calling off."""
 
+import json
 import os
 
+import httpx2
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from pydantic import ValidationError
 
 load_dotenv()
 
@@ -42,6 +45,18 @@ class EmptyModelReply(Exception):
     """The model returned no usable text."""
 
 
+class ProviderConnectionError(Exception):
+    """No complete answer came back from the provider."""
+
+
+class ProviderTimeout(ProviderConnectionError):
+    """The provider did not answer in time."""
+
+
+class ProviderInvalidResponse(Exception):
+    """The provider answered with something the SDK cannot read."""
+
+
 def generate(
     contents: list[types.Content],
     tool_declarations: list[types.FunctionDeclaration],
@@ -69,11 +84,22 @@ def generate(
         ),
     )
 
-    return client.models.generate_content(
-        model=MODEL_NAME,
-        contents=contents,
-        config=config,
-    )
+    # The SDK lets its HTTP library's exceptions through, and that library has
+    # already changed once (httpx to httpx2, whose exceptions are unrelated
+    # classes). Translate them here so nothing else depends on the choice.
+    # tests/test_provider_transport.py checks this against the real SDK.
+    try:
+        return client.models.generate_content(
+            model=MODEL_NAME,
+            contents=contents,
+            config=config,
+        )
+    except httpx2.TimeoutException as exc:
+        raise ProviderTimeout(type(exc).__name__) from exc
+    except httpx2.RequestError as exc:
+        raise ProviderConnectionError(type(exc).__name__) from exc
+    except (json.JSONDecodeError, ValidationError) as exc:
+        raise ProviderInvalidResponse(type(exc).__name__) from exc
 
 
 def function_calls(response: types.GenerateContentResponse | None) -> list[types.FunctionCall]:
