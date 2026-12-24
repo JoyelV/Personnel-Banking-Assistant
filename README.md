@@ -92,6 +92,8 @@ The current implementation includes:
 
 \- Request limits and consistent errors ([docs/errors.md](docs/errors.md))
 
+\- Offline test suite with Linux CI ([docs/testing.md](docs/testing.md))
+
 \- In-memory conversation sessions
 
 \- Transaction analysis through the AI agent
