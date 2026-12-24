@@ -12,10 +12,11 @@ from google.genai import models as genai_models
 
 from app import llm, main
 from app.banking import RECENT_TRANSACTIONS_LIMIT, BankingUnavailable
-from app.conversation import HISTORY_WINDOW_MESSAGES, Message, store
+from app.conversation import HISTORY_WINDOW_MESSAGES, Message
 from app.orchestrator import LIMITS, build_contents
 from app.tools import declarations
 from tests.fakes import (
+    auth_headers,
     INTERNAL_SECRET,
     FakeBankingService,
     SESSION_ID,
@@ -26,6 +27,7 @@ from tests.fakes import (
     provider_error,
     text_response,
 )
+from tests.fakes import own_conversations as store
 
 AUTO = types.FunctionCallingConfigMode.AUTO
 NONE = types.FunctionCallingConfigMode.NONE
@@ -339,15 +341,15 @@ def test_concurrent_request_on_same_session_gets_409(fake_gemini):
     results = {}
 
     def send_a():
-        results["a"] = post(TestClient(main.app), "msg-A")
+        results["a"] = post(TestClient(main.app, headers=auth_headers()), "msg-A")
 
     thread = threading.Thread(target=send_a)
     thread.start()
     assert a_is_running.wait(5)
 
     try:
-        busy = post(TestClient(main.app), "msg-B")
-        other_session = post(TestClient(main.app), "msg-C", session_id="other-session")
+        busy = post(TestClient(main.app, headers=auth_headers()), "msg-B")
+        other_session = post(TestClient(main.app, headers=auth_headers()), "msg-C", session_id="other-session")
     finally:
         release_a.set()
         thread.join(5)
@@ -411,8 +413,8 @@ def test_banking_outage_is_a_controlled_tool_error(client, fake_gemini, monkeypa
     assert audit() == [("get_my_account_balance", {}, "banking_unavailable")]
 
 
-def test_backend_identity_without_a_banking_record(client, fake_gemini, monkeypatch):
-    monkeypatch.setattr(main, "get_current_customer_id", lambda: "CUST999")
+def test_backend_identity_without_a_banking_record(client, fake_gemini):
+    client.headers.update(auth_headers("CUST999"))
     fake_gemini.script(
         function_call_response(BALANCE),
         text_response("Your account information is unavailable."),

@@ -3,12 +3,46 @@
 Nothing in this module may reach the real Gemini API.
 """
 
+import time
+
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from google.genai import errors, types
 
+from app.conversation import store
 from app.mock_banking import MockBankingService
 
 # Fake credentials installed by conftest.py before app.main is imported.
 TEST_API_KEY = "test-dummy-key-not-real-7c1e"
+
+# The issuer the tests trust. Only its public key is given to the app.
+ISSUER = "https://issuer.test"
+AUDIENCE = "banking-api-test"
+ISSUER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+ISSUER_PUBLIC_PEM = ISSUER_KEY.public_key().public_bytes(
+    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+)
+
+# The customer the default test client is signed in as.
+CUSTOMER_ID = "CUST001"
+own_conversations = store.for_customer(CUSTOMER_ID)
+
+
+def token_claims(customer_id: str = CUSTOMER_ID, **changes) -> dict:
+    """Valid claims with changes applied; a change to None removes the claim."""
+    now = int(time.time())
+    claims = {
+        "iss": ISSUER, "aud": AUDIENCE, "sub": customer_id,
+        "iat": now, "exp": now + 300, **changes,
+    }
+    return {name: value for name, value in claims.items() if value is not None}
+
+
+def auth_headers(customer_id: str = CUSTOMER_ID) -> dict[str, str]:
+    token = jwt.encode(token_claims(customer_id), ISSUER_KEY, algorithm="RS256")
+    return {"Authorization": f"Bearer {token}"}
+
 
 # Distinctive values that must never appear in responses or logs.
 SESSION_ID = "session-SENTINEL-7f3a"

@@ -37,7 +37,9 @@ colorama==0.4.6 ; sys_platform == 'win32'
 cryptography==51.0.1
     # via
     #   -c requirements.txt
+    #   -r requirements.in
     #   google-auth
+    #   pyjwt
 distro==1.9.0
     # via
     #   -c requirements.txt
@@ -116,6 +118,10 @@ pydantic-core==2.50.5
     #   pydantic
 pygments==2.21.1
     # via pytest
+pyjwt==2.15.1
+    # via
+    #   -c requirements.txt
+    #   -r requirements.in
 pytest==9.2.0
     # via -r requirements-dev.in
 python-dotenv==1.2.4

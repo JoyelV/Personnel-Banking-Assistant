@@ -1,12 +1,13 @@
 import logging
 import uuid
+from typing import Annotated
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from google.genai import errors
 from pydantic import BaseModel
 
-from app.auth import get_current_customer_id
+from app.auth import AuthenticationError, get_current_customer_id
 from app.banking import BankingService
 from app.context import RequestContext
 from app.conversation import ConversationBusyError, store
@@ -55,6 +56,21 @@ def error_response(
     )
 
 
+@app.exception_handler(AuthenticationError)
+async def authentication_failed(request: Request, exc: AuthenticationError) -> JSONResponse:
+    # One answer for every cause: the caller is not told which check failed.
+    response = error_response(
+        401,
+        "UNAUTHENTICATED",
+        "A valid access token is required.",
+    )
+    # RFC 6750: only name an error if a token was actually presented.
+    response.headers["WWW-Authenticate"] = (
+        'Bearer error="invalid_token"' if exc.token_presented else "Bearer"
+    )
+    return response
+
+
 class ChatRequest(BaseModel):
     session_id: str
     message: str
@@ -79,6 +95,19 @@ RETRY_AFTER_HEADER = {
 }
 
 CHAT_ERROR_RESPONSES = {
+    401: {
+        "model": ErrorResponse,
+        "description": (
+            "The access token is missing, invalid or expired. "
+            "Code: UNAUTHENTICATED."
+        ),
+        "headers": {
+            "WWW-Authenticate": {
+                "description": "Always the Bearer scheme.",
+                "schema": {"type": "string"},
+            }
+        },
+    },
     409: {
         "model": ErrorResponse,
         "description": (
@@ -112,33 +141,38 @@ def home():
 
 
 @app.post("/chat", responses=CHAT_ERROR_RESPONSES)
-def chat(request: ChatRequest):
+def chat(
+    request: ChatRequest,
+    customer_id: Annotated[str, Depends(get_current_customer_id)],
+):
 
-    # Identity comes from the backend only. It goes to the tool executor
+    # Identity comes from the verified token only. It goes to the tool executor
     # and is never sent to the model.
     ctx = RequestContext(
-        customer_id=get_current_customer_id(),
+        customer_id=customer_id,
         session_id=request.session_id,
         request_id=uuid.uuid4().hex,
     )
 
+    conversations = store.for_customer(ctx.customer_id)
+
     try:
-        with store.turn(ctx.session_id):
+        with conversations.turn(ctx.session_id):
             executor = ToolExecutor(ctx, banking_service)
 
             try:
                 reply = run_turn(
-                    store.recent_messages(ctx.session_id),
+                    conversations.recent_messages(ctx.session_id),
                     request.message,
                     executor,
                 )
             finally:
                 # Executed tool calls are audited even if the turn fails.
-                store.record_tool_calls(ctx.session_id, executor.records)
+                conversations.record_tool_calls(ctx.session_id, executor.records)
 
             # Save the exchange only after success, so a failed request never
             # leaves an unanswered user message in the session.
-            store.commit_turn(ctx.session_id, request.message, reply)
+            conversations.commit_turn(ctx.session_id, request.message, reply)
 
     except ConversationBusyError:
         logger.warning("Conversation busy: request_id=%s", ctx.request_id)

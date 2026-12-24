@@ -9,7 +9,7 @@ from app.tools import ToolAuditRecord
 
 
 def test_recent_messages_are_bounded_and_start_with_the_customer():
-    store = ConversationStore(history_window=3)
+    store = ConversationStore(history_window=3).for_customer("customer")
     store.commit_turn("s", "q1", "a1")
     store.commit_turn("s", "q2", "a2")
 
@@ -26,7 +26,7 @@ def test_history_window_must_be_positive():
 
 
 def test_returned_history_cannot_modify_the_store():
-    store = ConversationStore()
+    store = ConversationStore().for_customer("customer")
     store.commit_turn("s", "q", "a")
 
     store.recent_messages("s").clear()
@@ -36,7 +36,7 @@ def test_returned_history_cannot_modify_the_store():
 
 
 def test_second_turn_on_a_busy_session_fails_fast():
-    store = ConversationStore()
+    store = ConversationStore().for_customer("customer")
 
     with store.turn("s"):
         with pytest.raises(ConversationBusyError):
@@ -49,7 +49,7 @@ def test_second_turn_on_a_busy_session_fails_fast():
 
 
 def test_session_is_released_when_the_turn_raises():
-    store = ConversationStore()
+    store = ConversationStore().for_customer("customer")
 
     with pytest.raises(RuntimeError):
         with store.turn("s"):
@@ -60,7 +60,7 @@ def test_session_is_released_when_the_turn_raises():
 
 
 def test_tool_audit_is_kept_separately_from_history():
-    store = ConversationStore()
+    store = ConversationStore().for_customer("customer")
     record = ToolAuditRecord("r", "get_my_account_balance", {}, "ok")
 
     store.record_tool_calls("s", [])
@@ -73,7 +73,7 @@ def test_tool_audit_is_kept_separately_from_history():
 
 
 def test_concurrent_commits_keep_each_turn_together():
-    store = ConversationStore()
+    store = ConversationStore().for_customer("customer")
 
     def commit(worker):
         for i in range(50):

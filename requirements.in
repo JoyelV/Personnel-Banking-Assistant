@@ -9,4 +9,7 @@ google-genai>=3.12,<4
 # Imported by app/llm.py: the HTTP library google-genai uses.
 httpx2
 python-dotenv
+# Token verification (app/auth.py); the extra adds cryptography for RS256.
+pyjwt[crypto]
+cryptography
 pydantic

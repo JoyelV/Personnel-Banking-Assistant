@@ -7,7 +7,6 @@ import pytest
 from google.genai import errors
 
 from app import main
-from app.conversation import store
 from tests.fakes import (
     CUSTOMER_MESSAGE,
     PROVIDER_SECRET,
@@ -17,6 +16,7 @@ from tests.fakes import (
     provider_error,
     text_response,
 )
+from tests.fakes import own_conversations as store
 
 EXPECTED_MESSAGES = {
     "AI_SERVICE_BUSY": "The assistant is busy right now. Please try again in a minute.",

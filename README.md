@@ -86,7 +86,9 @@ The current implementation includes:
 
 \- Identity-bound banking tools
 
-\- Basic authorization boundary
+\- RS256 access-token verification ([docs/authentication.md](docs/authentication.md))
+
+\- Conversations isolated per customer
 
 \- In-memory conversation sessions
 

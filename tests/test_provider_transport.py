@@ -16,7 +16,7 @@ from google import genai
 from google.genai import types
 
 from app import llm
-from app.conversation import Message, store
+from app.conversation import Message
 from tests.fakes import (
     CUSTOMER_MESSAGE,
     PROVIDER_SECRET,
@@ -24,6 +24,7 @@ from tests.fakes import (
     SESSION_ID,
     TEST_API_KEY,
 )
+from tests.fakes import own_conversations as store
 
 # Only the timeout test waits this out. The others need a limit long enough
 # never to be reached: Windows takes about 2 s to refuse a connection.

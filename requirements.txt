@@ -20,7 +20,10 @@ charset-normalizer==3.5.3
 click==8.5.1
     # via uvicorn
 cryptography==51.0.1
-    # via google-auth
+    # via
+    #   -r requirements.in
+    #   google-auth
+    #   pyjwt
 distro==1.9.0
     # via google-genai
 fastapi==0.168.4
@@ -63,6 +66,8 @@ pydantic==2.14.4
     #   google-genai
 pydantic-core==2.50.5
     # via pydantic
+pyjwt==2.15.1
+    # via -r requirements.in
 python-dotenv==1.2.4
     # via
     #   -r requirements.in
