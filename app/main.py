@@ -14,7 +14,8 @@ from starlette.exceptions import HTTPException
 from app.auth import AuthenticationError, get_current_customer_id
 from app.banking import BankingService
 from app.context import RequestContext
-from app.conversation import ConversationBusyError, store
+from app.conversation import store
+from app.conversation_store import ConversationBusyError, ConversationStoreProtocol
 from app.limits import (
     MAX_BODY_BYTES,
     MAX_MESSAGE_CHARS,
@@ -40,6 +41,12 @@ app = FastAPI()
 # The banking backend. A real adapter replaces the mock here; the tools,
 # agent loop and Gemini integration do not change.
 banking_service: BankingService = MockBankingService()
+
+
+async def get_conversation_store() -> ConversationStoreProtocol:
+    """The only place that decides where conversations are kept."""
+    return store
+
 
 QUOTA_RETRY_AFTER_SECONDS = 60
 UNAVAILABLE_RETRY_AFTER_SECONDS = 30
@@ -253,6 +260,9 @@ def home():
 def chat(
     request: ChatRequest,
     customer_id: Annotated[str, Depends(get_current_customer_id)],
+    conversation_store: Annotated[
+        ConversationStoreProtocol, Depends(get_conversation_store)
+    ],
 ):
 
     # Identity comes from the verified token only. It goes to the tool executor
@@ -263,25 +273,21 @@ def chat(
         request_id=uuid.uuid4().hex,
     )
 
-    conversations = store.for_customer(ctx.customer_id)
+    conversations = conversation_store.for_customer(ctx.customer_id)
 
     try:
-        with conversations.turn(ctx.session_id):
+        with conversations.turn(ctx.session_id, ctx.request_id) as turn:
             executor = ToolExecutor(ctx, banking_service)
 
             try:
-                reply = run_turn(
-                    conversations.recent_messages(ctx.session_id),
-                    request.message,
-                    executor,
-                )
+                reply = run_turn(turn.history, request.message, executor)
             finally:
                 # Executed tool calls are audited even if the turn fails.
-                conversations.record_tool_calls(ctx.session_id, executor.records)
+                turn.record_tool_calls(executor.records)
 
             # Save the exchange only after success, so a failed request never
             # leaves an unanswered user message in the session.
-            conversations.commit_turn(ctx.session_id, request.message, reply)
+            turn.complete(request.message, reply)
 
     except ConversationBusyError:
         logger.warning("Conversation busy: request_id=%s", ctx.request_id)

@@ -4,6 +4,11 @@ The tests need no Gemini key and no network. `tests/conftest.py` installs a dumm
 key, fails any test that opens a connection outside this machine, and creates a
 new JWT key pair for every run.
 
+## Conversation stores
+
+`tests/test_store_contract.py` holds the rules every conversation store must follow
+(`app/conversation_store.py`). To test another store, add it to `STORES` there.
+
 ## PostgreSQL
 
 The database tests use a real PostgreSQL 18 server that they create themselves in a

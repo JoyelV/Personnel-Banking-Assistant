@@ -1,6 +1,6 @@
 # Implementation plan: PostgreSQL persistence
 
-Status: **approved; branch 1 is implemented.** It carries out
+Status: **approved; branches 1 and 2 are implemented.** It carries out
 [postgresql.md](postgresql.md) and changes it where the two differ.
 
 ## Ground rules
@@ -79,6 +79,18 @@ offers three actions: record a round of tool calls, complete, and fail.
 (mostly `test_conversation.py`) are adapted, and the review lists each one. None is
 removed or weakened.
 
+**What changed while building it:**
+
+- The interface is in its own file, `app/conversation_store.py`. The in-memory
+  store keeps its names and methods, so no existing test had to change.
+- Beginning a turn is a `with` block. Leaving it without `complete()` is the fail
+  action, so a turn cannot be left open by mistake.
+- The contract tests exist already (`tests/test_store_contract.py`), for the
+  in-memory store only.
+- The agent loop is unchanged. Reporting each round of tool calls when it finishes
+  moves to branch 3, where it protects something: in memory, a crash loses the
+  audit either way.
+
 ## Branch 3: `feat/postgres-store`
 
 *Is it safe with several workers and after a crash?*
@@ -88,7 +100,9 @@ removed or weakened.
   settings, with an old schema, or with a role that bypasses row-level security.
 - New error `503 STORAGE_UNAVAILABLE`; refuse model replies and tool names that
   PostgreSQL cannot store.
-- One set of contract tests run against both stores. Existing tests keep the
+- `app/orchestrator.py`: report each round of tool calls when it finishes, instead
+  of all of them at the end.
+- Run the contract tests against both stores. Existing tests keep the
   in-memory store; the API uses only PostgreSQL.
 
 **Done when**, on a real server:

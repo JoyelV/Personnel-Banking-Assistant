@@ -1,5 +1,8 @@
 """In-memory conversation state for /chat.
 
+Implements the interface in app/conversation_store.py, which is all that /chat
+uses. The other methods here are its building blocks.
+
 Conversations belong to a customer. ConversationStore.for_customer() binds a
 view to one customer, like BankingService.for_customer(), and only that view
 can reach conversations. The client chooses the session_id, so two customers
@@ -11,24 +14,15 @@ separate audit list, and raw tool results are never stored.
 
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass
-from typing import Iterator, Literal
+from typing import Iterator
 
+from app.conversation_store import (
+    HISTORY_WINDOW_MESSAGES,
+    ConversationBusyError,
+    Message,
+    TurnEndedError,
+)
 from app.tools import ToolAuditRecord
-
-# How many stored MESSAGES (not user/assistant turns) are sent to the model.
-HISTORY_WINDOW_MESSAGES = 20
-
-
-@dataclass(frozen=True)
-class Message:
-    role: Literal["user", "assistant"]
-    content: str
-
-
-class ConversationBusyError(Exception):
-    """Another request for the same session is still being processed."""
-
 
 # (customer_id, session_id). Every piece of state uses the full key.
 ConversationKey = tuple[str, str]
@@ -76,8 +70,13 @@ class CustomerConversations:
         return (self._customer_id, session_id)
 
     @contextmanager
-    def turn(self, session_id: str) -> Iterator[None]:
-        """Use a session exclusively for one request, or fail immediately."""
+    def turn(
+        self, session_id: str, turn_id: str | None = None
+    ) -> Iterator["Turn"]:
+        """Use a session exclusively for one request, or fail immediately.
+
+        turn_id is not needed in memory: the audit records already carry it.
+        """
         key = self._key(session_id)
 
         with self._store._lock:
@@ -86,7 +85,13 @@ class CustomerConversations:
             self._store._busy.add(key)
 
         try:
-            yield
+            turn = Turn(self, session_id)
+
+            try:
+                yield turn
+            finally:
+                # Before the release: a turn kept after the block must not write.
+                turn._ended = True
         finally:
             with self._store._lock:
                 self._store._busy.discard(key)
@@ -131,6 +136,29 @@ class CustomerConversations:
                 for customer_id, session_id in self._store._messages
                 if customer_id == self._customer_id
             }
+
+
+class Turn:
+    """One request's exclusive use of a session. Created by turn() only."""
+
+    def __init__(self, conversations: CustomerConversations, session_id: str):
+        self._conversations = conversations
+        self._session_id = session_id
+        self._ended = False
+        self.history = conversations.recent_messages(session_id)
+
+    def _ensure_running(self) -> None:
+        if self._ended:
+            raise TurnEndedError
+
+    def record_tool_calls(self, records: list[ToolAuditRecord]) -> None:
+        self._ensure_running()
+        self._conversations.record_tool_calls(self._session_id, records)
+
+    def complete(self, user_text: str, assistant_text: str) -> None:
+        self._ensure_running()
+        self._conversations.commit_turn(self._session_id, user_text, assistant_text)
+        self._ended = True
 
 
 store = ConversationStore()
