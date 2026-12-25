@@ -44,6 +44,16 @@ jobs:
           python -m pip install --only-binary :all: -r requirements-dev.txt
           python -m pip check
 
+      # Only the programs: the tests create and delete their own server.
+      - name: Install PostgreSQL 18
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          echo "create_main_cluster = false" | sudo tee -a /etc/postgresql-common/createcluster.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-18
+          /usr/lib/postgresql/18/bin/postgres --version
+
       - name: Run the tests
         run: python -m pytest -ra --tb=short --show-capture=no --junitxml=reports/junit.xml
 

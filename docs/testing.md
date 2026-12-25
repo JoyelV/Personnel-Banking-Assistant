@@ -4,6 +4,28 @@ The tests need no Gemini key and no network. `tests/conftest.py` installs a dumm
 key, fails any test that opens a connection outside this machine, and creates a
 new JWT key pair for every run.
 
+## PostgreSQL
+
+The database tests use a real PostgreSQL 18 server that they create themselves in a
+temporary folder and delete afterwards. PostgreSQL 18 must be installed, but does
+not need to be running. Without it these tests are skipped, except in CI, where
+they fail.
+
+**The tests cannot use an existing server** (`tests/postgres.py`):
+
+- No setting or environment variable chooses a server. `PG*` variables are removed.
+- Every connection the driver starts is checked first. Only `127.0.0.1` with the
+  port of the server just created is allowed, and never port 5432.
+- Before creating or dropping anything, the server must prove its identity: its
+  data folder and a random name must be the ones this run created.
+- The server listens on `127.0.0.1` only. Passwords and database names are random.
+
+The check covers the test process. It cannot stop code that deliberately calls the
+C library directly or starts another program.
+
+If a run is killed, the next one removes its server. The tests need 2.3 GB of free
+disk space to start and use about 100 MB.
+
 ## Run the CI checks locally
 
 Use Python 3.13 and run from the project root.
@@ -40,7 +62,7 @@ committing and before pushing.
 
 `.github/workflows/ci.yml` runs on every pull request, on every push to `main`,
 and on demand. It uses Ubuntu 24.04, Python 3.13 and a clean install of the
-pinned dependencies.
+pinned dependencies, and installs PostgreSQL 18 from the PostgreSQL project.
 
 - **Results:** the run's summary page shows the counts and names each failed
   test. The full JUnit report is attached for 14 days.

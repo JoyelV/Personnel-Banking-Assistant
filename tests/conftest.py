@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import postgres as disposable
 from tests.fakes import (
     AUDIENCE,
     ISSUER,
@@ -33,6 +34,7 @@ with tempfile.TemporaryDirectory() as _key_dir:
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import conversation, llm, main  # noqa: E402
+from tests.migrations import migrate  # noqa: E402
 
 
 class NetworkBlockedError(RuntimeError):
@@ -79,6 +81,7 @@ def block_network():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(socket.socket, "connect", _guarded_connect)
         mp.setattr(socket.socket, "connect_ex", _guarded_connect_ex)
+        disposable.guard_connections(mp)
         yield
 
 
@@ -115,3 +118,47 @@ def client_no_raise():
 def all_logs(caplog):
     caplog.set_level(logging.DEBUG)
     return caplog
+
+
+# --- PostgreSQL ---
+
+
+@pytest.fixture(scope="session")
+def postgres(block_network):
+    """The disposable server, shared by the whole run."""
+    binaries = disposable.find_binaries()
+
+    if binaries is None:
+        message = "PostgreSQL 18 is not installed (see docs/testing.md)"
+        # A skip in CI would look like success.
+        pytest.fail(message) if os.environ.get("CI") else pytest.skip(message)
+
+    with disposable.disposable_server(binaries) as server:
+        yield server
+
+
+@pytest.fixture
+def empty_database(postgres):
+    """The name of a new database without tables."""
+    with postgres.database() as name:
+        yield name
+
+
+@pytest.fixture(scope="session")
+def migrated_template(postgres):
+    with postgres.database() as name, pytest.MonkeyPatch.context() as mp:
+        migrate(postgres, name, mp)
+        yield name
+
+
+@pytest.fixture
+def database(postgres, migrated_template):
+    """The name of a new database with the latest schema and no rows."""
+    with postgres.database(template=migrated_template) as name:
+        yield name
+
+
+@pytest.fixture
+def tmp_folder():
+    with tempfile.TemporaryDirectory() as folder:
+        yield Path(folder)

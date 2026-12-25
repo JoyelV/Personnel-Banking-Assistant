@@ -13,3 +13,7 @@ python-dotenv
 pyjwt[crypto]
 cryptography
 pydantic
+# PostgreSQL: models and migrations (app/models.py, migrations/)
+sqlalchemy
+alembic
+psycopg[binary]
