@@ -6,8 +6,14 @@ new JWT key pair for every run.
 
 ## Conversation stores
 
-`tests/test_store_contract.py` holds the rules every conversation store must follow
-(`app/conversation_store.py`). To test another store, add it to `STORES` there.
+The API keeps conversations in PostgreSQL. Most tests use the in-memory store,
+because it is faster and needs no server.
+
+- `tests/test_store_contract.py` holds the rules every store must follow
+  (`app/conversation_store.py`) and runs on both.
+- `tests/test_postgres_store.py` and `tests/test_postgres_api.py` cover what only a
+  real database can show: competing processes, crashes and lost connections.
+- `TEST_STORE=postgres` runs every other test on PostgreSQL too.
 
 ## PostgreSQL
 
@@ -58,6 +64,9 @@ python -m pip check
 python -m pytest -ra --tb=short --show-capture=no
 ```
 
+CI then runs `python -m pytest --ignore-glob='*test_postgres*'` once more with
+`TEST_STORE=postgres`.
+
 Leave out `--show-capture=no` to see the logs of a failed test.
 
 `check_secrets.py` checks commits, not uncommitted files, so run it after
@@ -77,6 +86,6 @@ pinned dependencies, and installs PostgreSQL 18 from the PostgreSQL project.
   value. It knows common formats only, so also turn on GitHub's secret scanning
   and push protection in the repository settings.
 - **Hanging tests:** pytest prints every thread's stack after 60 seconds, and
-  the job stops after 10 minutes.
+  the job stops after 15 minutes.
 
 CI does not call Gemini, lint, check types or deploy.

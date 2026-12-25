@@ -245,6 +245,18 @@ class DisposableServer:
                     )
                 )
 
+    def stop(self) -> None:
+        """For tests of a database that goes away. Follow with restart()."""
+        if _pg_ctl(self.binaries, self.data, "-m", "immediate", "stop") != 0:
+            raise RuntimeError("The test server did not stop")
+
+    def restart(self) -> None:
+        if _pg_ctl(self.binaries, self.data, "-o", f"-p {self.port}",
+                   "-l", str(self.folder / "server.log"), "start") != 0:
+            raise RuntimeError("The test server did not start again")
+        with self.admin():
+            pass
+
     def verify(self, connection: psycopg.Connection) -> None:
         """Make sure this is our server, whatever the address says."""
         data, name = connection.execute(
@@ -264,9 +276,7 @@ class DisposableServer:
             self.verify(connection)
             yield connection
 
-    @contextlib.contextmanager
-    def database(self, template: str = "template0"):
-        """A new database, dropped afterwards even if the test failed."""
+    def create_database(self, template: str = "template0") -> str:
         name = f"pba_test_{secrets.token_hex(8)}"
         with self.admin() as connection:
             connection.execute(
@@ -274,6 +284,12 @@ class DisposableServer:
                     sql.Identifier(name), sql.Identifier(OWNER), sql.Identifier(template)
                 )
             )
+        return name
+
+    @contextlib.contextmanager
+    def database(self, template: str = "template0"):
+        """A new database, dropped afterwards even if the test failed."""
+        name = self.create_database(template)
         try:
             yield name
         finally:

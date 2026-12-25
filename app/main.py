@@ -1,6 +1,9 @@
 import logging
+import os
 import unicodedata
 import uuid
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
@@ -9,13 +12,19 @@ from fastapi.responses import JSONResponse
 from google.genai import errors
 from pydantic import BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from app.auth import AuthenticationError, get_current_customer_id
 from app.banking import BankingService
 from app.context import RequestContext
-from app.conversation import store
-from app.conversation_store import ConversationBusyError, ConversationStoreProtocol
+from app.conversation_store import (
+    ConversationBusyError,
+    ConversationStoreProtocol,
+    StoreUnavailableError,
+    TurnLostError,
+)
+from app.database import database_url
 from app.limits import (
     MAX_BODY_BYTES,
     MAX_MESSAGE_CHARS,
@@ -32,20 +41,53 @@ from app.llm import (
 )
 from app.mock_banking import MockBankingService
 from app.orchestrator import run_turn
+from app.postgres_store import (
+    PostgresConversationStore,
+    check_database,
+    create_store_engine,
+)
 from app.tools import ToolExecutor
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI()
+
+@contextmanager
+def open_conversation_store() -> Iterator[ConversationStoreProtocol]:
+    """The only place that decides where conversations are kept.
+
+    There is no fallback to memory: it would lose the audit trail and the lock
+    between processes without anyone noticing.
+    """
+    engine = create_store_engine(database_url("DATABASE_URL", os.environ))
+    try:
+        check_database(engine)
+        yield PostgresConversationStore(engine)
+    finally:
+        engine.dispose()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    opened = open_conversation_store()
+    # In a thread: connecting would block the event loop.
+    app.state.conversation_store = await run_in_threadpool(opened.__enter__)
+    try:
+        yield
+    finally:
+        del app.state.conversation_store
+        await run_in_threadpool(opened.__exit__, None, None, None)
+
+
+app = FastAPI(lifespan=lifespan)
 
 # The banking backend. A real adapter replaces the mock here; the tools,
 # agent loop and Gemini integration do not change.
 banking_service: BankingService = MockBankingService()
 
 
-async def get_conversation_store() -> ConversationStoreProtocol:
-    """The only place that decides where conversations are kept."""
-    return store
+async def get_conversation_store(request: Request) -> ConversationStoreProtocol:
+    # Set at startup. Without it this fails, and so does the request.
+    return request.app.state.conversation_store
 
 
 QUOTA_RETRY_AFTER_SECONDS = 60
@@ -242,7 +284,8 @@ CHAT_ERROR_RESPONSES = {
         "model": ErrorResponse,
         "description": (
             "The AI provider is busy, unavailable, or timed out. Codes: "
-            "AI_SERVICE_BUSY, AI_SERVICE_UNAVAILABLE, AI_SERVICE_TIMEOUT."
+            "AI_SERVICE_BUSY, AI_SERVICE_UNAVAILABLE, AI_SERVICE_TIMEOUT. "
+            "Or the conversation could not be saved: STORAGE_UNAVAILABLE."
         ),
         "headers": RETRY_AFTER_HEADER,
     },
@@ -277,13 +320,13 @@ def chat(
 
     try:
         with conversations.turn(ctx.session_id, ctx.request_id) as turn:
-            executor = ToolExecutor(ctx, banking_service)
-
-            try:
-                reply = run_turn(turn.history, request.message, executor)
-            finally:
-                # Executed tool calls are audited even if the turn fails.
-                turn.record_tool_calls(executor.records)
+            reply = run_turn(
+                turn.history,
+                request.message,
+                ToolExecutor(ctx, banking_service),
+                # Tool calls are audited even if the turn fails later.
+                record_round=turn.record_tool_calls,
+            )
 
             # Save the exchange only after success, so a failed request never
             # leaves an unanswered user message in the session.
@@ -296,6 +339,26 @@ def chat(
             "CONVERSATION_BUSY",
             "Your previous message is still being processed. "
             "Please wait for the reply and try again.",
+        )
+
+    except StoreUnavailableError as exc:
+        logger.error(
+            "Conversation store failed: error=%s request_id=%s", exc, ctx.request_id
+        )
+        return error_response(
+            503,
+            "STORAGE_UNAVAILABLE",
+            "The assistant is temporarily unavailable. Please try again shortly.",
+            UNAVAILABLE_RETRY_AFTER_SECONDS,
+        )
+
+    except TurnLostError:
+        logger.warning("Turn taken over: request_id=%s", ctx.request_id)
+        return error_response(
+            503,
+            "AI_SERVICE_TIMEOUT",
+            "The assistant took too long to respond. Please try again.",
+            UNAVAILABLE_RETRY_AFTER_SECONDS,
         )
 
     # Log only the provider's code/status: never the prompt, the customer's

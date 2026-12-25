@@ -1,14 +1,14 @@
 # Database
 
-The schema and its migrations exist, but **`/chat` does not use them yet**: it still
-keeps conversations in memory. The reasons for the design are in
-[design/postgresql.md](design/postgresql.md).
+The API keeps conversations, turns and the tool-call audit in PostgreSQL. The reasons
+for the design are in [design/postgresql.md](design/postgresql.md).
 
 | File | Contents |
 |---|---|
 | `app/models.py` | The tables, as SQLAlchemy models |
 | `migrations/versions/` | What is actually run, as SQL. A test checks that it matches the models |
 | `app/database.py` | Reads and checks a database address |
+| `app/postgres_store.py` | Begins, records, completes and fails turns |
 
 ## Tables
 
@@ -23,7 +23,35 @@ keeps conversations in memory. The reasons for the design are in
 | Role | Used by | May |
 |---|---|---|
 | `banking_owner` | Migrations | Own and change the tables |
-| `banking_app` | The API, later | Read, insert, and update a few columns; delete nothing |
+| `banking_app` | The API | Read, insert, and update a few columns; delete nothing |
+
+## Running the API
+
+```
+DATABASE_URL=postgresql://banking_app:<password>@<host>:<port>/<database>
+```
+
+For local development, `python scripts/dev_db.py` starts a temporary server and
+prints this line. For a server on another machine, add `?sslmode=verify-full` and
+`&sslrootcert=<file>`: without them the connection may not be encrypted.
+
+The API refuses to start if the address is incomplete, the database is unreachable
+or not migrated, row-level security does not apply to its role, or the index that
+protects a conversation is missing. It never falls back to memory.
+
+Several API processes can share one database. Each uses at most 10 connections, and
+none while the model is working.
+
+| What happens | Result |
+|---|---|
+| Two requests for one conversation, on any processes | One runs, the other gets `409 CONVERSATION_BUSY` |
+| A process dies during a turn | `409` for at most 90 seconds after its last sign of life; then the next request takes over. Tool calls it had recorded stay in the audit |
+| A turn is taken over but its process was only slow | Its answer is discarded: `503 AI_SERVICE_TIMEOUT` |
+| The database is unavailable | `503 STORAGE_UNAVAILABLE`. A reply that could not be saved is not returned |
+
+**Known limit:** if the connection is lost while a reply is being saved, and the one
+retry fails too, the client gets a `503` although the reply may have been saved.
+Asking again then adds a second turn. The `Idempotency-Key` header will solve this.
 
 ## Running migrations
 

@@ -5,13 +5,14 @@ hands each call to the ToolExecutor, which validates, authorizes and runs it.
 The loop itself never sees the customer identity.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from google.genai import types
 
 from app import llm
 from app.conversation import Message
-from app.tools import ToolExecutor, declarations
+from app.tools import ToolAuditRecord, ToolExecutor, declarations
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,9 @@ def run_turn(
     message: str,
     executor: ToolExecutor,
     limits: AgentLimits = LIMITS,
+    record_round: Callable[[list[ToolAuditRecord]], None] = lambda records: None,
 ) -> str:
+    """record_round gets the audit records of each round before the next request."""
     contents = build_contents(history, message)
     tool_declarations = declarations()
     tool_rounds = 0
@@ -70,15 +73,20 @@ def run_turn(
         # Replay the model's own Content unchanged: its function-call parts
         # may carry a thought_signature that Gemini requires back.
         contents.append(response.candidates[0].content)
-        contents.append(
-            types.Content(
-                role="user",
-                parts=[
-                    _handle_call(call, index, executor, limits)
-                    for index, call in enumerate(calls)
-                ],
+        already_recorded = len(executor.records)
+        try:
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[
+                        _handle_call(call, index, executor, limits)
+                        for index, call in enumerate(calls)
+                    ],
+                )
             )
-        )
+        finally:
+            # Calls that ran are audited even if the round is cut short.
+            record_round(executor.records[already_recorded:])
 
 
 def _handle_call(

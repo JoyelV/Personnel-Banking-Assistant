@@ -1,4 +1,4 @@
-"""In-memory conversation state for /chat.
+"""In-memory conversation state, for tests. The API uses app/postgres_store.py.
 
 Implements the interface in app/conversation_store.py, which is all that /chat
 uses. The other methods here are its building blocks.

@@ -1,6 +1,6 @@
 # Implementation plan: PostgreSQL persistence
 
-Status: **approved; branches 1 and 2 are implemented.** It carries out
+Status: **approved; branches 1 to 3 are implemented.** It carries out
 [postgresql.md](postgresql.md) and changes it where the two differ.
 
 ## Ground rules
@@ -115,6 +115,16 @@ removed or weakened.
 - two real API processes with a fake model hold one conversation correctly;
 - removing the lock index, the `status` check or row-level security makes at least
   one test fail.
+
+**What changed while building it:**
+
+- At startup the API checks the schema itself (columns, row-level security, the lock
+  index) instead of Alembic's version number, which its role cannot read. This also
+  notices a schema that was changed by hand, and needs no new migration.
+- A failed turn stores the name of the error's class as its `error_code`.
+- A connection lost during any commit, not only the last one, is retried once. Every
+  transaction is written so that running it twice is harmless.
+- `TEST_STORE=postgres` also runs the existing API tests on PostgreSQL.
 
 ## Branch 4: `feat/idempotency-key`
 

@@ -1,7 +1,6 @@
 """Database tables for conversations, turns and the tool-call audit.
 
-/chat does not use these yet; it still keeps conversations in memory
-(app/conversation.py). The reasons are in docs/design/postgresql.md.
+Used by app/postgres_store.py. The reasons are in docs/design/postgresql.md.
 
 customer_id is repeated in every table on purpose. The two-column foreign keys
 make it impossible to attach a row to another customer's conversation.

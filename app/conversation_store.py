@@ -1,7 +1,8 @@
 """What /chat needs from a conversation store, whatever it is built on.
 
-app/conversation.py keeps conversations in memory. tests/test_store_contract.py
-holds the rules below as tests that every implementation must pass.
+The API uses app/postgres_store.py; app/conversation.py keeps conversations in
+memory, for tests. tests/test_store_contract.py holds the rules below as tests
+that every implementation must pass.
 
 A store is only reachable through for_customer(), like BankingService. The
 client chooses the session_id, so two customers may use the same one: they get
@@ -32,6 +33,17 @@ class TurnEndedError(RuntimeError):
     """The turn was already completed, or its with block was left."""
 
 
+class TurnLostError(Exception):
+    """The turn took so long that another request took the conversation over.
+
+    Nothing more is saved, except tool calls that already ran.
+    """
+
+
+class StoreUnavailableError(Exception):
+    """The store could not be reached. Carries only an error's name."""
+
+
 class TurnProtocol(Protocol):
     """One /chat request that has a conversation to itself."""
 
@@ -46,12 +58,16 @@ class TurnProtocol(Protocol):
     def record_tool_calls(self, records: list[ToolAuditRecord]) -> None:
         """Add to the audit. Kept even if the turn fails.
 
-        May be called several times. Each record's request_id is the turn_id.
+        Call it after every round: it also shows that the turn is still alive.
+        Each record's request_id is the turn_id.
         """
         ...
 
     def complete(self, user_text: str, assistant_text: str) -> None:
-        """Save both messages together. This ends the turn."""
+        """Save both messages together. This ends the turn.
+
+        Return the reply to the customer only if this did not raise.
+        """
         ...
 
 

@@ -1,7 +1,7 @@
 """The rules every conversation store must follow (app/conversation_store.py).
 
-To test another store, add it to STORES. These tests use only the interface, and
-only ids that the database schema also accepts.
+Every test runs once for each store. They use only the interface, and only ids that
+the database schema also accepts.
 """
 
 import threading
@@ -18,13 +18,13 @@ from app.conversation_store import (
 )
 from app.tools import ToolAuditRecord
 
-STORES = {"memory": ConversationStore}
 
-
-@pytest.fixture(params=STORES)
+@pytest.fixture(params=["memory", "postgres"])
 def new_store(request):
     """Creates an empty store; accepts history_window."""
-    return STORES[request.param]
+    if request.param == "memory":
+        return ConversationStore
+    return request.getfixturevalue("new_postgres_store")
 
 
 @pytest.fixture

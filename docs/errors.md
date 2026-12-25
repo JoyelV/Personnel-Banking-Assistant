@@ -33,6 +33,7 @@ message, even one made only of escaped emoji.
 | 502 | `AI_RESPONSE_INCOMPLETE` | The model stopped before finishing, for example at its token limit |
 | 502 | `AI_RESPONSE_BLOCKED` | A content filter stopped the reply; rephrase instead of retrying |
 | 503 | `AI_SERVICE_BUSY`, `AI_SERVICE_UNAVAILABLE`, `AI_SERVICE_TIMEOUT` | Try again after `Retry-After` seconds |
+| 503 | `STORAGE_UNAVAILABLE` | The conversation could not be read or saved; try again after `Retry-After` seconds |
 
 Only a reply the model finished normally (`STOP`) is returned and saved. After
 any error the conversation is unchanged, and tool calls that already ran stay in

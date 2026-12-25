@@ -94,9 +94,7 @@ The current implementation includes:
 
 \- Offline test suite with Linux CI ([docs/testing.md](docs/testing.md))
 
-\- PostgreSQL schema and migrations, not used by the API yet ([docs/database.md](docs/database.md))
-
-\- In-memory conversation sessions
+\- Conversations and tool-call audit in PostgreSQL, safe with several API processes ([docs/database.md](docs/database.md))
 
 \- Transaction analysis through the AI agent
 

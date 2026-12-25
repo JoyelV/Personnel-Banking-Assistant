@@ -163,4 +163,8 @@ def reply_text(response: types.GenerateContentResponse | None) -> str:
     if not text:
         raise EmptyModelReply
 
+    # A NUL or half a surrogate pair can be neither stored nor sent.
+    if "\0" in text or any("\ud800" <= char <= "\udfff" for char in text):
+        raise ProviderInvalidResponse("InvalidCharacters")
+
     return text
