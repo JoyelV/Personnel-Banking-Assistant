@@ -13,27 +13,44 @@ separate audit list, and raw tool results are never stored.
 """
 
 import threading
+import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Iterator
 
 from app.conversation_store import (
     HISTORY_WINDOW_MESSAGES,
+    AlreadyAnsweredError,
     ConversationBusyError,
+    IdempotencyKeyReusedError,
     Message,
     TurnEndedError,
 )
+from app.idempotency import KEY_LIFETIME_SECONDS, IdempotencyKey
 from app.tools import ToolAuditRecord
 
 # (customer_id, session_id). Every piece of state uses the full key.
 ConversationKey = tuple[str, str]
 
 
+@dataclass
+class _UsedKey:
+    request_hash: str
+    expires_at: float
+    reply: str | None = None
+
+
 class ConversationStore:
-    def __init__(self, history_window: int = HISTORY_WINDOW_MESSAGES):
+    def __init__(
+        self,
+        history_window: int = HISTORY_WINDOW_MESSAGES,
+        key_lifetime_seconds: float = KEY_LIFETIME_SECONDS,
+    ):
         if history_window <= 0:
             raise ValueError("history_window must be positive")
 
         self._history_window = history_window
+        self._key_lifetime = key_lifetime_seconds
         # threading.Lock, not asyncio.Lock: /chat is a sync endpoint that
         # FastAPI runs on threadpool threads. The lock guards the dicts and
         # the busy set, and is never held while the model is called.
@@ -41,6 +58,8 @@ class ConversationStore:
         self._messages: dict[ConversationKey, list[Message]] = {}
         self._tool_calls: dict[ConversationKey, list[ToolAuditRecord]] = {}
         self._busy: set[ConversationKey] = set()
+        # By customer and idempotency key.
+        self._used_keys: dict[tuple[str, str], _UsedKey] = {}
 
     def for_customer(self, customer_id: str) -> "CustomerConversations":
         """Bind to one customer.
@@ -57,6 +76,7 @@ class ConversationStore:
             self._messages.clear()
             self._tool_calls.clear()
             self._busy.clear()
+            self._used_keys.clear()
 
 
 class CustomerConversations:
@@ -71,21 +91,33 @@ class CustomerConversations:
 
     @contextmanager
     def turn(
-        self, session_id: str, turn_id: str | None = None
+        self,
+        session_id: str,
+        turn_id: str | None = None,
+        idempotency: IdempotencyKey | None = None,
     ) -> Iterator["Turn"]:
         """Use a session exclusively for one request, or fail immediately.
 
         turn_id is not needed in memory: the audit records already carry it.
         """
         key = self._key(session_id)
+        used_key = None
 
         with self._store._lock:
+            if idempotency:
+                self._check_key(idempotency)
             if key in self._store._busy:
                 raise ConversationBusyError
             self._store._busy.add(key)
+            if idempotency:
+                used_key = _UsedKey(
+                    idempotency.request_hash,
+                    time.monotonic() + self._store._key_lifetime,
+                )
+                self._store._used_keys[self._customer_id, idempotency.key] = used_key
 
         try:
-            turn = Turn(self, session_id)
+            turn = Turn(self, session_id, used_key)
 
             try:
                 yield turn
@@ -95,6 +127,16 @@ class CustomerConversations:
         finally:
             with self._store._lock:
                 self._store._busy.discard(key)
+
+    def _check_key(self, idempotency: IdempotencyKey) -> None:
+        used = self._store._used_keys.get((self._customer_id, idempotency.key))
+
+        if used is None or used.expires_at <= time.monotonic():
+            return
+        if used.request_hash != idempotency.request_hash:
+            raise IdempotencyKeyReusedError
+        if used.reply is not None:
+            raise AlreadyAnsweredError(used.reply)
 
     def recent_messages(self, session_id: str) -> list[Message]:
         with self._store._lock:
@@ -141,8 +183,14 @@ class CustomerConversations:
 class Turn:
     """One request's exclusive use of a session. Created by turn() only."""
 
-    def __init__(self, conversations: CustomerConversations, session_id: str):
+    def __init__(
+        self,
+        conversations: CustomerConversations,
+        session_id: str,
+        used_key: _UsedKey | None = None,
+    ):
         self._conversations = conversations
+        self._used_key = used_key
         self._session_id = session_id
         self._ended = False
         self.history = conversations.recent_messages(session_id)
@@ -158,6 +206,8 @@ class Turn:
     def complete(self, user_text: str, assistant_text: str) -> None:
         self._ensure_running()
         self._conversations.commit_turn(self._session_id, user_text, assistant_text)
+        if self._used_key:
+            self._used_key.reply = assistant_text
         self._ended = True
 
 

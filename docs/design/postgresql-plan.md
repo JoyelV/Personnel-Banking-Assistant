@@ -1,6 +1,6 @@
 # Implementation plan: PostgreSQL persistence
 
-Status: **approved; branches 1 to 3 are implemented.** It carries out
+Status: **approved; branches 1 to 4 are implemented.** It carries out
 [postgresql.md](postgresql.md) and changes it where the two differ.
 
 ## Ground rules
@@ -135,6 +135,15 @@ the API documentation.
 
 **Done when:** every row of the design's idempotency table has a test, including
 simultaneous first requests and a retry after the reply was lost.
+
+**What changed while building it** ([idempotency.md](../idempotency.md) is the result):
+
+- A key belongs to the customer, not to one conversation. Using it in another
+  conversation is a reuse, not a new request.
+- A reused key is a `409`, not a `422`, and a hash of the whole request is stored. The
+  design compared only the message, and only with completed turns.
+- Keys expire after 24 hours instead of living as long as the turn.
+- This needs a second migration, `0002`.
 
 ## For every branch
 

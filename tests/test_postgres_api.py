@@ -116,6 +116,7 @@ def test_app_does_not_start_without_the_tables(configured, empty_database):
     [
         ("ALTER TABLE tool_calls DISABLE ROW LEVEL SECURITY", "Row-level security"),
         ("DROP INDEX turns_one_running", "turns_one_running"),
+        ("DROP INDEX turns_idempotency", "turns_idempotency"),
         ("ALTER TABLE turns DROP COLUMN error_code", "UndefinedColumn"),
         ("REVOKE SELECT ON turns FROM banking_app", "InsufficientPrivilege"),
     ],

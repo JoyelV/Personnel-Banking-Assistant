@@ -96,6 +96,8 @@ The current implementation includes:
 
 \- Conversations and tool-call audit in PostgreSQL, safe with several API processes ([docs/database.md](docs/database.md))
 
+\- Safe retries with an `Idempotency-Key` ([docs/idempotency.md](docs/idempotency.md))
+
 \- Transaction analysis through the AI agent
 
 

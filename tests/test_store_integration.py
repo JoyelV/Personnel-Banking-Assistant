@@ -34,10 +34,10 @@ class _RecordingConversations:
         self._store = store
 
     @contextmanager
-    def turn(self, session_id, turn_id):
+    def turn(self, session_id, turn_id, idempotency=None):
         if self._store._busy:
             raise ConversationBusyError
-        self._store.events.append(("begin", session_id, turn_id))
+        self._store.events.append(("begin", session_id, turn_id, idempotency))
         try:
             yield _RecordingTurn(self._store)
         finally:
@@ -87,7 +87,7 @@ def test_chat_works_with_a_store_that_has_only_the_interface(
     assert uuid.UUID(turn_id)
     assert store.events == [
         ("customer", CUSTOMER_ID),
-        ("begin", SESSION_ID, turn_id),
+        ("begin", SESSION_ID, turn_id, None),  # No key was sent.
         ("tools", [("get_my_account_balance", turn_id)]),
         ("complete", "balance?", "25"),
         ("end",),
@@ -124,4 +124,5 @@ def test_store_is_not_part_of_the_public_api():
     ].values()
 
     assert body["schema"] == {"$ref": "#/components/schemas/ChatRequest"}
-    assert "parameters" not in main.app.openapi()["paths"]["/chat"]["post"]
+    parameters = main.app.openapi()["paths"]["/chat"]["post"]["parameters"]
+    assert [(p["in"], p["name"]) for p in parameters] == [("header", "Idempotency-Key")]

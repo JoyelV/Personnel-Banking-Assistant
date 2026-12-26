@@ -12,10 +12,13 @@ import pytest
 from app.conversation import ConversationStore
 from app.conversation_store import (
     HISTORY_WINDOW_MESSAGES,
+    AlreadyAnsweredError,
     ConversationBusyError,
+    IdempotencyKeyReusedError,
     Message,
     TurnEndedError,
 )
+from app.idempotency import IdempotencyKey
 from app.tools import ToolAuditRecord
 
 
@@ -323,3 +326,134 @@ def test_customer_and_session_ids_are_never_joined(store):
 def test_customer_is_required(store):
     with pytest.raises(ValueError):
         store.for_customer("")
+
+
+# --- Idempotency keys ---
+
+
+KEY = IdempotencyKey("key-1", "1" * 64)
+OTHER_REQUEST = IdempotencyKey("key-1", "2" * 64)
+
+
+def begin_with(conversations, idempotency, session_id="s"):
+    return conversations.turn(session_id, new_id(), idempotency)
+
+
+def answer_with(conversations, idempotency, question="q", answer="a", session_id="s"):
+    with begin_with(conversations, idempotency, session_id) as turn:
+        turn.complete(question, answer)
+
+
+def saved_reply(conversations, idempotency, session_id="s"):
+    with pytest.raises(AlreadyAnsweredError) as caught:
+        with begin_with(conversations, idempotency, session_id):
+            pytest.fail("The turn started")
+    return caught.value.reply
+
+
+def test_answered_request_is_not_started_again(customer):
+    answer_with(customer, KEY)
+    exchange(customer, "q2", "a2")
+
+    assert saved_reply(customer, KEY) == "a"
+    assert customer.messages("s") == pair("q", "a") + pair("q2", "a2")
+    assert not is_busy(customer)
+
+
+def test_saved_reply_is_not_part_of_the_errors_text(customer):
+    answer_with(customer, KEY, answer="SENTINEL")
+
+    with pytest.raises(AlreadyAnsweredError) as caught:
+        with begin_with(customer, KEY):
+            pass
+    assert "SENTINEL" not in f"{caught.value} {caught.value!r}"
+
+
+def test_answered_request_does_not_wait_for_another_turn(customer):
+    answer_with(customer, KEY)
+
+    with begin(customer):
+        assert saved_reply(customer, KEY) == "a"
+        assert is_busy(customer)
+
+
+@pytest.mark.parametrize("session_id", ["s", "another-session"])
+def test_key_cannot_be_used_for_a_different_request(customer, session_id):
+    with begin_with(customer, KEY) as turn:
+        # While the first one is running, and after it was answered.
+        for _ in range(2):
+            with pytest.raises(IdempotencyKeyReusedError):
+                with begin_with(customer, OTHER_REQUEST, session_id):
+                    pytest.fail("The turn started")
+            if turn:
+                turn.complete("q", "a")
+                turn = None
+
+    assert customer.messages("s") == pair("q", "a")
+    assert customer.session_ids() == {"s"}
+
+
+def test_key_of_a_failed_request_is_still_only_for_that_request(customer):
+    with pytest.raises(LookupError):
+        with begin_with(customer, KEY):
+            raise LookupError
+
+    with pytest.raises(IdempotencyKeyReusedError):
+        with begin_with(customer, OTHER_REQUEST):
+            pytest.fail("The turn started")
+    answer_with(customer, KEY)
+    assert saved_reply(customer, KEY) == "a"
+
+
+def test_running_request_is_busy(customer):
+    with begin_with(customer, KEY):
+        with pytest.raises(ConversationBusyError):
+            with begin_with(customer, KEY):
+                pytest.fail("The turn started")
+
+
+def test_customers_keys_are_unrelated(store):
+    alice, bob = store.for_customer("alice"), store.for_customer("bob")
+    answer_with(alice, KEY, answer="for alice")
+
+    answer_with(bob, KEY, answer="for bob")
+    answer_with(store.for_customer("carol"), OTHER_REQUEST, answer="for carol")
+
+    assert saved_reply(alice, KEY) == "for alice"
+    assert saved_reply(bob, KEY) == "for bob"
+
+
+def test_expired_key_is_forgotten_but_not_its_turn(new_store):
+    customer = new_store(key_lifetime_seconds=0).for_customer("alice")
+    answer_with(customer, KEY, "q1", "a1")
+
+    answer_with(customer, KEY, "q2", "a2")
+    answer_with(customer, OTHER_REQUEST, "q3", "a3", "another-session")
+
+    assert customer.messages("s") == pair("q1", "a1") + pair("q2", "a2")
+
+
+def test_simultaneous_requests_with_one_key_are_answered_once(store):
+    customer = store.for_customer("alice")
+
+    for n in range(20):
+        key = IdempotencyKey(f"key-{n}", "1" * 64)
+        start = threading.Barrier(6, timeout=10)
+        outcomes = []
+
+        def request():
+            start.wait()
+            try:
+                answer_with(customer, key, session_id=f"s{n}")
+                outcomes.append("started")
+            except (ConversationBusyError, AlreadyAnsweredError):
+                outcomes.append("refused")
+
+        threads = [threading.Thread(target=request) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+
+        assert sorted(outcomes) == ["refused"] * 5 + ["started"]
+        assert len(customer.messages(f"s{n}")) == 2

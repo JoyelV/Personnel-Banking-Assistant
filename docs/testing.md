@@ -13,6 +13,7 @@ because it is faster and needs no server.
   (`app/conversation_store.py`) and runs on both.
 - `tests/test_postgres_store.py` and `tests/test_postgres_api.py` cover what only a
   real database can show: competing processes, crashes and lost connections.
+  `tests/test_postgres_idempotency.py` does the same for retries with a key.
 - `TEST_STORE=postgres` runs every other test on PostgreSQL too.
 
 ## PostgreSQL

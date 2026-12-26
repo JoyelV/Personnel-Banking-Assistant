@@ -13,6 +13,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from app.idempotency import IdempotencyKey
 from app.tools import ToolAuditRecord
 
 # How many stored MESSAGES (not user/assistant turns) are sent to the model.
@@ -27,6 +28,21 @@ class Message:
 
 class ConversationBusyError(Exception):
     """Another request for the same session is still being processed."""
+
+
+class IdempotencyKeyReusedError(Exception):
+    """The customer already used this key for a different request."""
+
+
+class AlreadyAnsweredError(Exception):
+    """This request was answered before. Nothing was started.
+
+    The reply is not part of the error's text, which could be logged.
+    """
+
+    def __init__(self, reply: str):
+        super().__init__()
+        self.reply = reply
 
 
 class TurnEndedError(RuntimeError):
@@ -75,13 +91,23 @@ class CustomerConversationsProtocol(Protocol):
     """The conversations of ONE customer."""
 
     def turn(
-        self, session_id: str, turn_id: str
+        self,
+        session_id: str,
+        turn_id: str,
+        idempotency: IdempotencyKey | None = None,
     ) -> AbstractContextManager[TurnProtocol]:
         """Use a conversation exclusively, or raise ConversationBusyError at once.
 
         Leaving the block always frees the conversation. Unless complete() was
         called, no message is saved. turn_id is unique, and is the request_id
         that appears in the logs.
+
+        If the customer used this idempotency key before and it has not expired:
+        - a different request raises IdempotencyKeyReusedError;
+        - an answered one raises AlreadyAnsweredError, even if the conversation
+          is busy with another turn;
+        - a running one raises ConversationBusyError;
+        - one that failed or was abandoned is tried again.
         """
         ...
 

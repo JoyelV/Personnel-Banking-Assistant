@@ -36,8 +36,9 @@ prints this line. For a server on another machine, add `?sslmode=verify-full` an
 `&sslrootcert=<file>`: without them the connection may not be encrypted.
 
 The API refuses to start if the address is incomplete, the database is unreachable
-or not migrated, row-level security does not apply to its role, or the index that
-protects a conversation is missing. It never falls back to memory.
+or not migrated, row-level security does not apply to its role, or an index that
+protects a conversation or an idempotency key is missing. It never falls back to
+memory.
 
 Several API processes can share one database. Each uses at most 10 connections, and
 none while the model is working.
@@ -49,9 +50,10 @@ none while the model is working.
 | A turn is taken over but its process was only slow | Its answer is discarded: `503 AI_SERVICE_TIMEOUT` |
 | The database is unavailable | `503 STORAGE_UNAVAILABLE`. A reply that could not be saved is not returned |
 
-**Known limit:** if the connection is lost while a reply is being saved, and the one
-retry fails too, the client gets a `503` although the reply may have been saved.
-Asking again then adds a second turn. The `Idempotency-Key` header will solve this.
+If the connection is lost while a reply is being saved, and the one retry fails too,
+the client gets a `503` although the reply may have been saved. Asking again adds a
+second turn, unless the client sends an `Idempotency-Key`
+([idempotency.md](idempotency.md)).
 
 ## Running migrations
 
@@ -79,5 +81,10 @@ CREATE ROLE banking_app LOGIN PASSWORD '...';
 CREATE DATABASE banking OWNER banking_owner;
 ```
 
-**Downgrading** the first migration drops the tables, so it refuses while any
-conversation is stored. After real use, correct mistakes with a new migration.
+**Before updating the API to a version with a new migration,** run the migration.
+The previous version keeps working with the tables of `0002`, so a release can be
+rolled back without a downgrade.
+
+**Downgrading** `0002` forgets all idempotency keys, so it refuses while any is still
+valid. Downgrading `0001` drops the tables, so it refuses while any conversation is
+stored. After real use, correct mistakes with a new migration.

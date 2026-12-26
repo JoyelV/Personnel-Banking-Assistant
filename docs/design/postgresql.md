@@ -237,6 +237,8 @@ out but nobody took over, the answer is still valid and is saved.
 
 ## 5. Concurrency, idempotency and retries
 
+*Changed when it was built: see [idempotency.md](../idempotency.md).*
+
 **Problem:** the server saves an answer but the connection drops. The client
 cannot tell, and asking again creates a second turn.
 

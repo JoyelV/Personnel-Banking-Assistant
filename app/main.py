@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from google.genai import errors
@@ -19,12 +19,15 @@ from app.auth import AuthenticationError, get_current_customer_id
 from app.banking import BankingService
 from app.context import RequestContext
 from app.conversation_store import (
+    AlreadyAnsweredError,
     ConversationBusyError,
     ConversationStoreProtocol,
+    IdempotencyKeyReusedError,
     StoreUnavailableError,
     TurnLostError,
 )
 from app.database import database_url
+from app.idempotency import KEY_PATTERN, idempotency_key
 from app.limits import (
     MAX_BODY_BYTES,
     MAX_MESSAGE_CHARS,
@@ -236,7 +239,18 @@ RETRY_AFTER_HEADER = {
     }
 }
 
-CHAT_ERROR_RESPONSES = {
+CHAT_RESPONSES = {
+    200: {
+        "headers": {
+            "Idempotency-Replayed": {
+                "description": (
+                    "'true' if this is the saved reply to an earlier request "
+                    "with the same Idempotency-Key. Otherwise absent."
+                ),
+                "schema": {"type": "string"},
+            }
+        },
+    },
     401: {
         "model": ErrorResponse,
         "description": (
@@ -254,7 +268,8 @@ CHAT_ERROR_RESPONSES = {
         "model": ErrorResponse,
         "description": (
             "Another message in this conversation is still being processed. "
-            "Code: CONVERSATION_BUSY."
+            "Code: CONVERSATION_BUSY. Or the Idempotency-Key was already used "
+            "for a different request. Code: IDEMPOTENCY_KEY_REUSED."
         ),
     },
     413: {
@@ -267,7 +282,7 @@ CHAT_ERROR_RESPONSES = {
     422: {
         "model": ErrorResponse,
         "description": (
-            "The body is not valid JSON, or a field is missing or invalid. "
+            "The body is not valid JSON, or a field or header is missing or invalid. "
             "Code: INVALID_REQUEST."
         ),
     },
@@ -299,13 +314,26 @@ def home():
     }
 
 
-@app.post("/chat", responses=CHAT_ERROR_RESPONSES)
+@app.post("/chat", responses=CHAT_RESPONSES)
 def chat(
     request: ChatRequest,
     customer_id: Annotated[str, Depends(get_current_customer_id)],
     conversation_store: Annotated[
         ConversationStoreProtocol, Depends(get_conversation_store)
     ],
+    key: Annotated[
+        str | None,
+        Header(
+            alias="Idempotency-Key",
+            pattern=KEY_PATTERN,
+            description=(
+                "Optional: a new random value, such as a UUID, for each message. "
+                "Send the same value when retrying after an error or a lost "
+                "connection, and the message is answered only once. Remembered "
+                "for 24 hours."
+            ),
+        ),
+    ] = None,
 ):
 
     # Identity comes from the verified token only. It goes to the tool executor
@@ -317,9 +345,14 @@ def chat(
     )
 
     conversations = conversation_store.for_customer(ctx.customer_id)
+    idempotency = None
+    if key is not None:
+        idempotency = idempotency_key(
+            "POST /chat", ctx.customer_id, key, request.model_dump()
+        )
 
     try:
-        with conversations.turn(ctx.session_id, ctx.request_id) as turn:
+        with conversations.turn(ctx.session_id, ctx.request_id, idempotency) as turn:
             reply = run_turn(
                 turn.history,
                 request.message,
@@ -331,6 +364,21 @@ def chat(
             # Save the exchange only after success, so a failed request never
             # leaves an unanswered user message in the session.
             turn.complete(request.message, reply)
+
+    except AlreadyAnsweredError as answered:
+        logger.info("Saved reply returned: request_id=%s", ctx.request_id)
+        return JSONResponse(
+            {"reply": answered.reply}, headers={"Idempotency-Replayed": "true"}
+        )
+
+    except IdempotencyKeyReusedError:
+        logger.warning("Idempotency key reused: request_id=%s", ctx.request_id)
+        return error_response(
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+            "This Idempotency-Key was already used for a different request. "
+            "Use a new key for a new message.",
+        )
 
     except ConversationBusyError:
         logger.warning("Conversation busy: request_id=%s", ctx.request_id)

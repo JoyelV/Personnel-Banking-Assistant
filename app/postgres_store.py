@@ -33,12 +33,15 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from app.conversation_store import (
     HISTORY_WINDOW_MESSAGES,
+    AlreadyAnsweredError,
     ConversationBusyError,
+    IdempotencyKeyReusedError,
     Message,
     StoreUnavailableError,
     TurnEndedError,
     TurnLostError,
 )
+from app.idempotency import KEY_LIFETIME_SECONDS, IdempotencyKey
 from app.models import Base, Conversation, ToolCall, Turn
 from app.tools import ToolAuditRecord
 
@@ -97,13 +100,15 @@ def check_database(engine: Engine) -> None:
                         "Connect as banking_app, not as the owner or a superuser."
                     )
 
-            if not connection.scalar(
-                text(
-                    "SELECT indisunique AND indisvalid FROM pg_index "
-                    "WHERE indexrelid = to_regclass('turns_one_running')"
-                )
-            ):
-                raise DatabaseNotReadyError("The index turns_one_running is missing.")
+            for index in ("turns_one_running", "turns_idempotency"):
+                if not connection.scalar(
+                    text(
+                        "SELECT indisunique AND indisvalid FROM pg_index "
+                        "WHERE indexrelid = to_regclass(:index)"
+                    ),
+                    {"index": index},
+                ):
+                    raise DatabaseNotReadyError(f"The index {index} is missing.")
     except SQLAlchemyError as exc:
         raise DatabaseNotReadyError(
             f"The database is unreachable or not migrated: {_name(exc)}. "
@@ -117,6 +122,7 @@ class PostgresConversationStore:
         engine: Engine,
         history_window: int = HISTORY_WINDOW_MESSAGES,
         lease_seconds: float = LEASE_SECONDS,
+        key_lifetime_seconds: float = KEY_LIFETIME_SECONDS,
     ):
         if history_window <= 0:
             raise ValueError("history_window must be positive")
@@ -124,6 +130,7 @@ class PostgresConversationStore:
         self._engine = engine
         self._history_window = history_window
         self._lease = datetime.timedelta(seconds=lease_seconds)
+        self._key_lifetime = datetime.timedelta(seconds=key_lifetime_seconds)
 
     def for_customer(self, customer_id: str) -> "PostgresCustomerConversations":
         if not customer_id:
@@ -176,9 +183,16 @@ class PostgresCustomerConversations:
     # --- Turns ---
 
     @contextmanager
-    def turn(self, session_id: str, turn_id: str) -> Iterator["PostgresTurn"]:
+    def turn(
+        self,
+        session_id: str,
+        turn_id: str,
+        idempotency: IdempotencyKey | None = None,
+    ) -> Iterator["PostgresTurn"]:
         turn_uuid = uuid.UUID(turn_id)
-        history = self._run(lambda c: self._begin(c, session_id, turn_uuid))
+        history = self._run(
+            lambda c: self._begin(c, session_id, turn_uuid, idempotency)
+        )
         turn = PostgresTurn(self, turn_uuid, history)
 
         try:
@@ -190,8 +204,20 @@ class PostgresCustomerConversations:
             turn._leave("NotCompleted")
 
     def _begin(
-        self, connection: Connection, session_id: str, turn_id: uuid.UUID
+        self,
+        connection: Connection,
+        session_id: str,
+        turn_id: uuid.UUID,
+        idempotency: IdempotencyKey | None,
     ) -> list[Message]:
+        if idempotency:
+            # Until the commit. Requests with one key but different sessions
+            # do not meet at the conversation's lock below.
+            name = f"{self._customer_id} {idempotency.key}"
+            connection.execute(
+                select(func.pg_advisory_xact_lock(func.hashtextextended(name, 0)))
+            )
+
         # Creates or locks the conversation. Every turn locks it first, so two
         # requests cannot get in each other's way below.
         conversation_id = connection.scalar(
@@ -211,6 +237,10 @@ class PostgresCustomerConversations:
             .values(status="abandoned", finished_at=func.clock_timestamp())
         )
 
+        # After the update above: it waits for a commit that is still under
+        # way, even one whose client is gone, so its result is seen here.
+        key_columns = self._claim_key(connection, idempotency) if idempotency else {}
+
         started = connection.scalar(
             insert(Turn)
             .values(
@@ -219,6 +249,7 @@ class PostgresCustomerConversations:
                 customer_id=self._customer_id,
                 status="running",
                 lease_expires_at=func.clock_timestamp() + self._store._lease,
+                **key_columns,
             )
             .on_conflict_do_nothing()
             .returning(Turn.id)
@@ -232,6 +263,38 @@ class PostgresCustomerConversations:
             raise ConversationBusyError
 
         return self._history(connection, conversation_id)
+
+    def _claim_key(self, connection: Connection, idempotency: IdempotencyKey) -> dict:
+        """Answer from an earlier turn, or return the new turn's key columns."""
+        same_key = (
+            Turn.customer_id == self._customer_id,
+            Turn.idempotency_key == idempotency.key,
+        )
+
+        connection.execute(
+            update(Turn)
+            .where(*same_key, Turn.key_expires_at <= func.clock_timestamp())
+            .values(idempotency_key=None, request_hash=None, key_expires_at=None)
+        )
+
+        earlier = connection.execute(
+            select(Turn.request_hash, Turn.status, Turn.assistant_text)
+            .where(*same_key)
+            .order_by(Turn.seq.desc())
+            .limit(1)
+        ).one_or_none()
+
+        if earlier and earlier.request_hash != idempotency.request_hash:
+            raise IdempotencyKeyReusedError
+        if earlier and earlier.status == "completed":
+            raise AlreadyAnsweredError(earlier.assistant_text)
+
+        # A running one makes the insert fail: turns_idempotency allows only one.
+        return {
+            "idempotency_key": idempotency.key,
+            "request_hash": idempotency.request_hash,
+            "key_expires_at": func.clock_timestamp() + self._store._key_lifetime,
+        }
 
     def _history(self, connection: Connection, conversation_id: int) -> list[Message]:
         # Whole exchanges, so it always starts with a customer message.

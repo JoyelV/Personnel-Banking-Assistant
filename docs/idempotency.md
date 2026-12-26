@@ -1,0 +1,98 @@
+# Idempotency keys
+
+When a request to `/chat` fails or its connection is lost, the client cannot know
+whether the message was answered. Sending it again could add it twice. With an
+`Idempotency-Key` header it can simply send the same request again:
+
+```
+POST /chat
+Idempotency-Key: 4f9c2d7e-0b1a-4c3d-9e8f-001122334455
+```
+
+The key is optional: 1 to 64 letters, digits, `_` and `-`. Use a new random value,
+such as a UUID, for each message, and never personal data. Without the header
+nothing changes: every request is a new message.
+
+## What the client gets
+
+A key belongs to the signed-in customer and to `/chat`. Two customers can use the
+same key without affecting each other.
+
+| Earlier request with this key | Response |
+|---|---|
+| None, or its key has expired | Answered normally |
+| Answered, same request | The saved reply, with the header `Idempotency-Replayed: true`. The model is not called |
+| Still running, same request | `409 CONVERSATION_BUSY`. Wait and send it again |
+| Failed, same request | Tried again. Errors are not saved |
+| Any of these, different request | `409 IDEMPOTENCY_KEY_REUSED`. Use a new key |
+
+"Same request" means the same `message` and `session_id`, exactly. The formatting of
+the JSON does not matter. A saved reply is returned even while the conversation is
+busy with another message.
+
+**After a 503 or a lost connection, send the request again with the same key.** If
+the server crashed, the answer can be `409 CONVERSATION_BUSY` for up to 90 seconds
+([database.md](database.md)). Keep the key and try again.
+
+## Expiry and retention
+
+- A key is valid for **24 hours** from the start of the latest attempt. After that
+  the same request is a new message.
+- Only the key and the hash are forgotten. The turn and its messages stay in the
+  conversation.
+- An expired key is cleared when the customer uses it again. All others stay in the
+  table, without effect, until an administrator runs this as `banking_owner`, for
+  example once a day:
+
+```sql
+UPDATE turns SET idempotency_key = NULL, request_hash = NULL, key_expires_at = NULL
+ WHERE key_expires_at < now();
+```
+
+## How it works
+
+The key is stored in the same row as the turn and its reply (`turns`):
+
+| Column | Contents |
+|---|---|
+| `idempotency_key` | The key |
+| `request_hash` | SHA-256 of the operation, customer, key, `session_id` and `message` |
+| `key_expires_at` | 24 hours after the start, by the database's clock |
+
+| Rule | Enforced by |
+|---|---|
+| A reply is saved together with its key, or neither is | One row, changed by one statement |
+| One attempt at a time, and none after a success | Unique index `turns_idempotency` on customer and key, for running and completed turns |
+| A key always has its hash and expiry | `turns_idempotency_complete_check` |
+| Requests with one key are checked one after the other | A lock on the key until the first transaction ends |
+| A late worker cannot replace a newer result | Saving requires the turn to be still `running` |
+
+There is no separate operation column, because `/chat` is the only operation in this
+table. The operation is part of the hash, so another one could never return a chat
+reply by mistake.
+
+### If the connection is lost during a commit
+
+A connection error does not say whether PostgreSQL committed, so nothing assumes
+either.
+
+1. The API runs the transaction once more. It is written to notice that the first
+   try was saved after all.
+2. If that fails too, the client gets `503 STORAGE_UNAVAILABLE`, whether or not the
+   reply was saved.
+3. When the client sends the request again, the row decides. `completed`: the saved
+   reply is returned. Otherwise it was never saved, and the request runs again once
+   the unfinished turn has ended or its lease is over.
+
+A commit that is still under way holds a lock on the row. A retry that would take the
+turn over waits for it, and then sees its result.
+
+## Limits
+
+- The model can be called twice for one message: if a process dies before saving, its
+  work is lost and repeated. Only one answer is ever saved. This is acceptable because
+  every tool only reads. A tool that changes data needs its own key.
+- The hash of a failed request could confirm a guess of its text to someone who can
+  read the table. It is not reversible, and the cleanup above removes it.
+- If a release adds a field to the request, a retry that spans the release gets
+  `409 IDEMPOTENCY_KEY_REUSED`, never a wrong reply.

@@ -25,8 +25,14 @@ def guarded_database():
 
 
 def store_worker():
-    from app.conversation_store import ConversationBusyError, TurnLostError
+    from app.conversation_store import (
+        AlreadyAnsweredError,
+        ConversationBusyError,
+        IdempotencyKeyReusedError,
+        TurnLostError,
+    )
     from app.database import database_url
+    from app.idempotency import idempotency_key
     from app.postgres_store import PostgresConversationStore, create_store_engine
     from app.tools import ToolAuditRecord
 
@@ -40,8 +46,15 @@ def store_worker():
         reply = "ok"
         try:
             if command == "begin":
+                session, *key = arguments  # With a key: its value and the question.
                 turn_id = uuid.uuid4().hex
-                block = customer.turn(arguments[0], turn_id)
+                block = customer.turn(
+                    session,
+                    turn_id,
+                    idempotency_key("test", "alice", key[0], {"q": key[1:], "s": session})
+                    if key
+                    else None,
+                )
                 turn = block.__enter__()
                 reply = f"won {turn_id}"
             elif command == "tool":
@@ -52,9 +65,25 @@ def store_worker():
                 block.__exit__(None, None, None)
         except ConversationBusyError:
             reply = "busy"
+        except AlreadyAnsweredError as answered:
+            reply = f"answered {answered.reply}"
+        except IdempotencyKeyReusedError:
+            reply = "reused"
         except TurnLostError:
             reply = "lost"
         print(reply, flush=True)
+
+
+def die_at_next_commit(engine, saved):
+    """Like a crash or power cut in the worst possible moment."""
+    commit = engine.dialect.do_commit
+
+    def do_commit(connection):
+        if saved:
+            commit(connection)
+        os._exit(1)
+
+    engine.dialect.do_commit = do_commit
 
 
 def api_worker():
@@ -67,6 +96,14 @@ def api_worker():
 
     def model(*, model, contents, config):
         question = contents[-1].parts[0]
+        if question.text in ("unique", "die before saving", "die after saving"):
+            # Dies only once: the other server answers the retry.
+            if question.text != "unique" and not release.exists():
+                release.touch()
+                store = main.app.state.conversation_store
+                die_at_next_commit(store._engine, question.text == "die after saving")
+            time.sleep(0.05)
+            return text_response(f"answer {uuid.uuid4().hex}")
         if question.text == "slow":
             return function_call_response(("get_my_account_balance", {}))
         if question.function_response:

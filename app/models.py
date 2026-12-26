@@ -81,6 +81,14 @@ class Turn(Base):
             "idempotency_key ~ '^[A-Za-z0-9_-]{1,64}$'",
             name="turns_idempotency_key_check",
         ),
+        CheckConstraint(
+            "request_hash ~ '^[0-9a-f]{64}$'",
+            name="turns_request_hash_check",
+        ),
+        CheckConstraint(
+            "num_nulls(idempotency_key, request_hash, key_expires_at) IN (0, 3)",
+            name="turns_idempotency_complete_check",
+        ),
         # Both messages when completed, neither otherwise.
         CheckConstraint(
             "(status = 'completed') = (user_text IS NOT NULL)",
@@ -101,15 +109,22 @@ class Turn(Base):
             unique=True,
             postgresql_where=text("status = 'running'"),
         ),
-        # A failed or abandoned turn frees its key.
+        # One attempt at a time, and none after one succeeded.
         Index(
             "turns_idempotency",
-            "conversation_id",
+            "customer_id",
             "idempotency_key",
             unique=True,
             postgresql_where=text(
                 "idempotency_key IS NOT NULL AND status IN ('running', 'completed')"
             ),
+        ),
+        Index(
+            "turns_idempotency_attempts",
+            "customer_id",
+            "idempotency_key",
+            text("seq DESC"),
+            postgresql_where=text("idempotency_key IS NOT NULL"),
         ),
         Index(
             "turns_history",
@@ -133,6 +148,8 @@ class Turn(Base):
         server_default=func.clock_timestamp()
     )
     finished_at: Mapped[datetime.datetime | None]
+    request_hash: Mapped[str | None]
+    key_expires_at: Mapped[datetime.datetime | None]
 
 
 class ToolCall(Base):

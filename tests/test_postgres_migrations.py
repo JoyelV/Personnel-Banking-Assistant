@@ -1,6 +1,7 @@
 """Alembic against a real, empty PostgreSQL database."""
 
 import textwrap
+import uuid
 
 import psycopg
 import pytest
@@ -14,6 +15,7 @@ from app.models import Base
 from tests.migrations import ROOT, alembic_config, migrate, use_database
 from tests.postgres import ADMIN, OWNER
 
+LATEST = ScriptDirectory.from_config(alembic_config()).get_current_head()
 OUR_TABLES = {"conversations", "turns", "tool_calls"}
 
 
@@ -82,7 +84,7 @@ SCHEMA = {
         JOIN pg_class c ON c.oid = a.attrelid
         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
         WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace
-          AND a.attnum > 0 AND c.relname <> 'alembic_version'
+          AND a.attnum > 0 AND NOT a.attisdropped AND c.relname <> 'alembic_version'
         ORDER BY 1, a.attnum""",
     "constraints": """
         SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid)
@@ -135,9 +137,86 @@ def test_downgrade_refuses_to_destroy_conversations(postgres, database, monkeypa
     with pytest.raises(RuntimeError, match="conversations are stored"):
         command.downgrade(alembic_config(), "base")
 
-    assert revision(postgres, database) == [("0001",)]
+    assert revision(postgres, database) == [(LATEST,)]
     with postgres.connect(database, OWNER) as connection:
         assert connection.execute("SELECT count(*) FROM conversations").fetchone() == (1,)
+
+
+# --- 0002: idempotency keys ---
+
+
+def add_turn(connection, **values):
+    values = {
+        "id": uuid.uuid4(), "customer_id": "CUST001", "status": "completed",
+        "lease_expires_at": "now", "finished_at": "now",
+        "user_text": "q", "assistant_text": "a", **values,
+    }
+    connection.execute(
+        f"INSERT INTO turns (conversation_id, {', '.join(values)}) "
+        f"SELECT id, {', '.join(['%s'] * len(values))} FROM conversations",
+        list(values.values()),
+    )
+
+
+def saved_turns(server, database):
+    with server.connect(database, OWNER) as connection:
+        return connection.execute(
+            "SELECT user_text, assistant_text, idempotency_key FROM turns ORDER BY seq"
+        ).fetchall()
+
+
+def test_keys_are_added_to_a_database_in_use(postgres, empty_database, monkeypatch):
+    migrate(postgres, empty_database, monkeypatch, "0001")
+    add_conversation(postgres, empty_database)
+    with postgres.connect(empty_database, OWNER) as connection:
+        add_turn(connection)
+
+    migrate(postgres, empty_database, monkeypatch, "0002")
+
+    assert saved_turns(postgres, empty_database) == [("q", "a", None)]
+
+
+def test_keys_can_be_removed_once_expired_without_losing_turns(
+    postgres, database, monkeypatch
+):
+    add_conversation(postgres, database)
+    key = {"idempotency_key": "k", "request_hash": "0" * 64}
+    with postgres.connect(database, OWNER) as connection:
+        add_turn(connection, **key, key_expires_at="tomorrow")
+    use_database(postgres, database, monkeypatch)
+
+    with pytest.raises(RuntimeError, match="keys are still valid"):
+        command.downgrade(alembic_config(), "0001")
+    assert saved_turns(postgres, database) == [("q", "a", "k")]
+
+    with postgres.connect(database, OWNER) as connection:
+        connection.execute("UPDATE turns SET key_expires_at = 'yesterday'")
+    command.downgrade(alembic_config(), "0001")
+    assert revision(postgres, database) == [("0001",)]
+    command.upgrade(alembic_config(), "0002")
+
+    assert saved_turns(postgres, database) == [("q", "a", None)]
+
+
+@pytest.mark.parametrize("part", ["columns", "constraints", "indexes", "privileges"])
+def test_downgrade_restores_the_first_schema_exactly(
+    postgres, database, empty_database, monkeypatch, part
+):
+    migrate(postgres, empty_database, monkeypatch, "0001")
+    use_database(postgres, database, monkeypatch)
+    command.downgrade(alembic_config(), "0001")
+
+    query = {**SCHEMA, "privileges": """
+        SELECT table_name, column_name, privilege_type
+        FROM information_schema.column_privileges
+        WHERE grantee = 'banking_app' ORDER BY 1, 2, 3"""}[part]
+    found = []
+    for name in (database, empty_database):
+        with postgres.connect(name, OWNER) as connection:
+            found.append(connection.execute(query).fetchall())
+
+    assert found[0], "nothing was compared"
+    assert found[0] == found[1]
 
 
 # --- Failures ---
@@ -147,11 +226,11 @@ def test_downgrade_refuses_to_destroy_conversations(postgres, database, monkeypa
 def broken_migration(tmp_folder):
     """The real migrations, followed by one that fails halfway."""
     (tmp_folder / "9999_broken.py").write_text(
-        textwrap.dedent("""
+        textwrap.dedent(f"""
             from alembic import op
 
             revision = "9999"
-            down_revision = "0001"
+            down_revision = "{LATEST}"
 
             def upgrade():
                 op.execute("CREATE TABLE half_done (id int)")
@@ -178,7 +257,7 @@ def test_failed_migration_leaves_the_previous_version(
         command.upgrade(broken_migration, "head")
 
     assert tables(postgres, database) == OUR_TABLES | {"alembic_version"}
-    assert revision(postgres, database) == [("0001",)]
+    assert revision(postgres, database) == [(LATEST,)]
     with postgres.connect(database, OWNER) as connection:
         assert len(connection.execute("SELECT * FROM conversations").fetchone()) == 5
 

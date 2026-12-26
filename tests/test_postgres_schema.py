@@ -41,6 +41,8 @@ def add_turn(connection, conversation, customer=ALICE, **values):
         "lease_expires_at": "infinity",
         **values,
     }
+    if values.get("idempotency_key") is not None:
+        values = {"request_hash": "0" * 64, "key_expires_at": "infinity", **values}
     if values["status"] != "running":
         values.setdefault("finished_at", "now")
     if values["status"] == "completed":
@@ -119,14 +121,17 @@ def test_one_running_turn_per_conversation(owner):
 def test_key_is_unique_unless_the_turn_did_not_finish(owner, status, reusable):
     conversation = add_conversation(owner)
     add_turn(owner, conversation, status=status, idempotency_key="k")
-    # In another conversation the same key is unrelated.
-    add_turn(owner, add_conversation(owner, session="s2"), idempotency_key="k")
+    # Another customer's key is unrelated, even if it is the same.
+    add_turn(owner, add_conversation(owner, BOB), BOB, idempotency_key="k")
 
-    if reusable:
-        add_turn(owner, conversation, status="completed", idempotency_key="k")
-    else:
-        with pytest.raises(errors.UniqueViolation, match="turns_idempotency"):
-            add_turn(owner, conversation, status="completed", idempotency_key="k")
+    # The customer's other conversations share the key.
+    for target in (add_conversation(owner, session="s2"), conversation):
+        if reusable:
+            add_turn(owner, target, status="completed", idempotency_key="k")
+            reusable = False
+        else:
+            with pytest.raises(errors.UniqueViolation, match="turns_idempotency"):
+                add_turn(owner, target, status="completed", idempotency_key="k")
 
 
 def test_tool_call_position_is_unique_in_its_turn(owner):
@@ -185,6 +190,11 @@ def test_audited_turns_cannot_be_deleted(owner):
     ({"status": "failed", "finished_at": None}, "turns_finished_at_check"),
     ({"idempotency_key": "no spaces"}, "turns_idempotency_key_check"),
     ({"idempotency_key": ""}, "turns_idempotency_key_check"),
+    # A key without its request or expiry could not be answered correctly.
+    ({"idempotency_key": "k", "request_hash": None}, "turns_idempotency_complete_check"),
+    ({"idempotency_key": "k", "key_expires_at": None}, "turns_idempotency_complete_check"),
+    ({"request_hash": "0" * 64}, "turns_idempotency_complete_check"),
+    ({"idempotency_key": "k", "request_hash": "question"}, "turns_request_hash_check"),
 ])
 def test_invalid_turn_is_refused(owner, values, constraint):
     conversation = add_conversation(owner)
@@ -288,6 +298,17 @@ def test_history_query_uses_its_index(owner):
     ).fetchone()[0]
 
     assert "turns_history" in json.dumps(plan)
+    assert "Sort" not in json.dumps(plan)
+
+
+def test_looking_up_a_key_uses_its_index(owner):
+    owner.execute("SET enable_seqscan = off")
+    plan = owner.execute(
+        "EXPLAIN (FORMAT JSON) SELECT status FROM turns "
+        "WHERE customer_id = 'c' AND idempotency_key = 'k' ORDER BY seq DESC LIMIT 1"
+    ).fetchone()[0]
+
+    assert "turns_idempotency_attempts" in json.dumps(plan)
     assert "Sort" not in json.dumps(plan)
 
 

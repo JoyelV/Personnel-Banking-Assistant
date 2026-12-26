@@ -7,6 +7,7 @@
 | Request body | 64 KiB (65,536 bytes), on every address |
 | `message` | 1 to 4,000 characters, with some visible text and no control characters other than tabs and line breaks |
 | `session_id` | 1 to 64 characters: letters, digits, `_` and `-` |
+| `Idempotency-Key` header | Optional; the same characters as `session_id` |
 
 The body limit is applied first, before the token is checked, and without
 reading the rest of the body (`app/limits.py`). It is large enough for any valid
@@ -27,6 +28,7 @@ message, even one made only of escaped emoji.
 | 401 | `UNAUTHENTICATED` | Missing, invalid or expired token |
 | 404, 405 | `NOT_FOUND`, `METHOD_NOT_ALLOWED` | Wrong address or method |
 | 409 | `CONVERSATION_BUSY` | The previous message is still being processed |
+| 409 | `IDEMPOTENCY_KEY_REUSED` | The `Idempotency-Key` was already used for a different request |
 | 413 | `REQUEST_TOO_LARGE` | The body is over the limit; the connection is closed |
 | 422 | `INVALID_REQUEST` | Not valid JSON, or a missing or invalid field |
 | 502 | `AI_SERVICE_ERROR` | The provider refused the request or sent no usable reply |
@@ -38,3 +40,6 @@ message, even one made only of escaped emoji.
 Only a reply the model finished normally (`STOP`) is returned and saved. After
 any error the conversation is unchanged, and tool calls that already ran stay in
 the audit trail.
+
+A `503` can also mean that the reply was saved but could not be confirmed. Send an
+`Idempotency-Key` to retry safely: see [idempotency.md](idempotency.md).
