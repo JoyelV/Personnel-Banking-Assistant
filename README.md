@@ -86,9 +86,17 @@ The current implementation includes:
 
 \- Identity-bound banking tools
 
-\- Basic authorization boundary
+\- RS256 access-token verification ([docs/authentication.md](docs/authentication.md))
 
-\- In-memory conversation sessions
+\- Conversations isolated per customer
+
+\- Request limits and consistent errors ([docs/errors.md](docs/errors.md))
+
+\- Offline test suite with Linux CI ([docs/testing.md](docs/testing.md))
+
+\- Conversations and tool-call audit in PostgreSQL, safe with several API processes ([docs/database.md](docs/database.md))
+
+\- Safe retries with an `Idempotency-Key` ([docs/idempotency.md](docs/idempotency.md))
 
 \- Transaction analysis through the AI agent
 

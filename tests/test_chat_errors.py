@@ -2,12 +2,11 @@
 
 import logging
 
-import httpx
+import httpx2
 import pytest
 from google.genai import errors
 
 from app import main
-from app.conversation import store
 from tests.fakes import (
     CUSTOMER_MESSAGE,
     PROVIDER_SECRET,
@@ -17,6 +16,7 @@ from tests.fakes import (
     provider_error,
     text_response,
 )
+from tests.fakes import own_conversations as store
 
 EXPECTED_MESSAGES = {
     "AI_SERVICE_BUSY": "The assistant is busy right now. Please try again in a minute.",
@@ -54,19 +54,19 @@ FAILURE_CASES = [
         id="gemini-other-api-error",
     ),
     pytest.param(
-        lambda: httpx.ReadTimeout(PROVIDER_SECRET),
+        lambda: httpx2.ReadTimeout(PROVIDER_SECRET),
         503, "AI_SERVICE_TIMEOUT", "30",
         id="read-timeout",
     ),
     # ConnectTimeout is both a TimeoutException and a TransportError;
     # it must be reported as a timeout.
     pytest.param(
-        lambda: httpx.ConnectTimeout(PROVIDER_SECRET),
+        lambda: httpx2.ConnectTimeout(PROVIDER_SECRET),
         503, "AI_SERVICE_TIMEOUT", "30",
         id="connect-timeout",
     ),
     pytest.param(
-        lambda: httpx.ConnectError(PROVIDER_SECRET),
+        lambda: httpx2.ConnectError(PROVIDER_SECRET),
         503, "AI_SERVICE_UNAVAILABLE", "30",
         id="network-error",
     ),

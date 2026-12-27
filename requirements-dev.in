@@ -1,0 +1,4 @@
+-r requirements.in
+# Keep shared packages at the versions production uses.
+-c requirements.txt
+pytest

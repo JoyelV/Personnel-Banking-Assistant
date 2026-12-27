@@ -22,6 +22,7 @@ from app.context import RequestContext
 from app.mock_banking import MockBankingService, MockCustomer
 from app.tools import TOOL_ERROR_MESSAGES, TOOL_REGISTRY, ToolExecutor, declarations
 from tests.fakes import (
+    auth_headers,
     INTERNAL_SECRET,
     FakeBankingService,
     function_call_response,
@@ -193,7 +194,7 @@ def test_tools_follow_the_request_context():
 def test_chat_takes_identity_from_the_backend(client, fake_gemini, monkeypatch):
     spy = FakeBankingService()
     monkeypatch.setattr(main, "banking_service", spy)
-    monkeypatch.setattr(main, "get_current_customer_id", lambda: "CUST002")
+    client.headers.update(auth_headers("CUST002"))
     fake_gemini.script(
         function_call_response(("get_my_account_balance", {})),
         text_response("ok"),

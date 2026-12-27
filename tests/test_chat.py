@@ -5,8 +5,9 @@ import os
 import pytest
 
 from app import llm
-from app.conversation import Message, store
+from app.conversation import Message
 from tests.fakes import CUSTOMER_MESSAGE, SESSION_ID, TEST_API_KEY, everything_sent
+from tests.fakes import own_conversations as store
 
 REPLY = "Your balance is 25,430.50 INR."
 
@@ -141,7 +142,7 @@ def test_openapi_documents_chat_error_responses(client):
     spec = client.get("/openapi.json").json()
     responses = spec["paths"]["/chat"]["post"]["responses"]
 
-    assert {"200", "409", "422", "502", "503"} <= set(responses)
+    assert {"200", "401", "409", "422", "502", "503"} <= set(responses)
 
     error_ref = "#/components/schemas/ErrorResponse"
     for status in ("409", "502", "503"):

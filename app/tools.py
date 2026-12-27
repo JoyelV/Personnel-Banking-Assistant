@@ -147,7 +147,7 @@ class ToolNotAuthorized(Exception):
 def authorize(ctx: RequestContext, spec: ToolSpec) -> None:
     # Every current tool reads the requesting customer's own data through a
     # view bound to ctx.customer_id, so ownership is enforced by construction.
-    # Real authorization rules arrive with STEP 6.
+    # A tool that does more than read needs its own rule here.
     if not ctx.customer_id:
         raise ToolNotAuthorized(spec.name)
 

@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Read-only token. No step uses a repository secret: the tests are offline and
+# create their own keys.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (Linux, Python 3.13)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      # Actions are pinned to commits, because a tag can be moved.
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # check_secrets.py reads the whole history
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Check that no secrets are committed
+        run: python scripts/check_secrets.py
+
+      - name: Install the pinned dependencies
+        run: |
+          python -m pip install --only-binary :all: -r requirements-dev.txt
+          python -m pip check
+
+      # Only the programs: the tests create and delete their own server.
+      - name: Install PostgreSQL 18
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          echo "create_main_cluster = false" | sudo tee -a /etc/postgresql-common/createcluster.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-18
+          /usr/lib/postgresql/18/bin/postgres --version
+
+      - name: Run the tests
+        run: python -m pytest -ra --tb=short --show-capture=no --junitxml=reports/junit.xml
+
+      # The tests above use the in-memory store unless they are about PostgreSQL.
+      - name: Run the API tests again, on PostgreSQL
+        run: >-
+          python -m pytest -ra --tb=short --show-capture=no
+          --ignore-glob='*test_postgres*' --junitxml=reports/junit-postgres.xml
+        env:
+          TEST_STORE: postgres
+
+      - name: Summarise the results
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/test_summary.py reports/junit.xml >> "$GITHUB_STEP_SUMMARY"
+          echo "# API tests on PostgreSQL" >> "$GITHUB_STEP_SUMMARY"
+          python scripts/test_summary.py reports/junit-postgres.xml >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-report
+          path: reports/*.xml
+          if-no-files-found: warn
+          retention-days: 14
