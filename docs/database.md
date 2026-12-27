@@ -37,8 +37,8 @@ prints this line. For a server on another machine, add `?sslmode=verify-full` an
 
 The API refuses to start if the address is incomplete, the database is unreachable
 or not migrated, row-level security does not apply to its role, or an index that
-protects a conversation or an idempotency key is missing. It never falls back to
-memory.
+protects a conversation or an idempotency key is missing or differs from the one the
+migrations create. It never falls back to memory.
 
 Several API processes can share one database. Each uses at most 10 connections, and
 none while the model is working.
@@ -83,7 +83,9 @@ CREATE DATABASE banking OWNER banking_owner;
 
 **Before updating the API to a version with a new migration,** run the migration.
 The previous version keeps working with the tables of `0002`, so a release can be
-rolled back without a downgrade.
+rolled back without a downgrade. But that version ignores `Idempotency-Key`: while
+both versions run, or after a rollback, a retry can add a second turn. Follow the order
+in [idempotency.md](idempotency.md#releases-and-rollbacks).
 
 **Downgrading** `0002` forgets all idempotency keys, so it refuses while any is still
 valid. Downgrading `0001` drops the tables, so it refuses while any conversation is

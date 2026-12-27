@@ -69,6 +69,22 @@ CONNECT_ARGS = {
 }
 
 
+# Without exactly these, two processes could answer the same message. A name
+# proves little: the first migration had another index called turns_idempotency.
+# As PostgreSQL writes them; a difference stops the API from starting.
+REQUIRED_INDEXES = {
+    "turns_one_running": (
+        "CREATE UNIQUE INDEX turns_one_running ON public.turns USING btree "
+        "(conversation_id) WHERE (status = 'running'::text)"
+    ),
+    "turns_idempotency": (
+        "CREATE UNIQUE INDEX turns_idempotency ON public.turns USING btree "
+        "(customer_id, idempotency_key) WHERE ((idempotency_key IS NOT NULL) AND "
+        "(status = ANY (ARRAY['running'::text, 'completed'::text])))"
+    ),
+}
+
+
 class DatabaseNotReadyError(RuntimeError):
     """The API must not start with this database."""
 
@@ -100,15 +116,19 @@ def check_database(engine: Engine) -> None:
                         "Connect as banking_app, not as the owner or a superuser."
                     )
 
-            for index in ("turns_one_running", "turns_idempotency"):
-                if not connection.scalar(
+            for index, definition in REQUIRED_INDEXES.items():
+                found = connection.scalar(
                     text(
-                        "SELECT indisunique AND indisvalid FROM pg_index "
-                        "WHERE indexrelid = to_regclass(:index)"
+                        "SELECT pg_get_indexdef(indexrelid) FROM pg_index "
+                        "WHERE indexrelid = to_regclass(:index) AND indisvalid"
                     ),
                     {"index": index},
-                ):
-                    raise DatabaseNotReadyError(f"The index {index} is missing.")
+                )
+                if found != definition:
+                    raise DatabaseNotReadyError(
+                        f"The index {index} is missing, invalid or not the one "
+                        "the migrations create."
+                    )
     except SQLAlchemyError as exc:
         raise DatabaseNotReadyError(
             f"The database is unreachable or not migrated: {_name(exc)}. "

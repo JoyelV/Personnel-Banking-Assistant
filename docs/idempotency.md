@@ -13,6 +13,9 @@ The key is optional: 1 to 64 letters, digits, `_` and `-`. Use a new random valu
 such as a UUID, for each message, and never personal data. Without the header
 nothing changes: every request is a new message.
 
+Send the header once. A request that repeats it is refused with `422
+INVALID_REQUEST`, even if the values are equal: using one of them would be a guess.
+
 ## What the client gets
 
 A key belongs to the signed-in customer and to `/chat`. Two customers can use the
@@ -48,6 +51,28 @@ the server crashed, the answer can be `409 CONVERSATION_BUSY` for up to 90 secon
 UPDATE turns SET idempotency_key = NULL, request_hash = NULL, key_expires_at = NULL
  WHERE key_expires_at < now();
 ```
+
+## Releases and rollbacks
+
+**The protection works only while every API server knows the header.** The version
+before migration `0002` ignores it without an error. If one server saves a reply, the
+client loses it, and the retry reaches a server of the other version, the message is
+answered a second time. This happens in both directions, and the client cannot tell.
+
+To release:
+
+1. Run migration `0002`. This version does not start without it, and the previous one
+   keeps working with it.
+2. Update every server.
+3. Only then let clients send keys and retry by themselves.
+
+To roll back to the previous version:
+
+1. First stop clients from retrying by themselves. Until every server is updated
+   again, a retry can add a second turn.
+2. Keep the tables as they are. No downgrade is needed, and it would forget the keys.
+3. Afterwards, saved keys work again until they expire. A message that the previous
+   version answered has no key, so a retry of it is answered again.
 
 ## How it works
 
@@ -92,7 +117,9 @@ turn over waits for it, and then sees its result.
 - The model can be called twice for one message: if a process dies before saving, its
   work is lost and repeated. Only one answer is ever saved. This is acceptable because
   every tool only reads. A tool that changes data needs its own key.
-- The hash of a failed request could confirm a guess of its text to someone who can
-  read the table. It is not reversible, and the cleanup above removes it.
+- **Before real customer data is stored, the hash must become an HMAC with a secret
+  key.** A failed turn keeps no text, but everything else in its hash is in the same
+  row. Whoever reads the table or a backup can try likely messages, very quickly,
+  until one matches. The hash stays until the key is cleared (see above).
 - If a release adds a field to the request, a retry that spans the release gets
   `409 IDEMPOTENCY_KEY_REUSED`, never a wrong reply.

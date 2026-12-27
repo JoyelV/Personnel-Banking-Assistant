@@ -93,6 +93,38 @@ async def get_conversation_store(request: Request) -> ConversationStoreProtocol:
     return request.app.state.conversation_store
 
 
+async def get_idempotency_key(
+    request: Request,
+    key: Annotated[
+        str | None,
+        Header(
+            alias="Idempotency-Key",
+            pattern=KEY_PATTERN,
+            description=(
+                "Optional: a new random value, such as a UUID, for each message. "
+                "Send the same value when retrying after an error or a lost "
+                "connection, and the message is answered only once. Remembered "
+                "for 24 hours. Send the header only once."
+            ),
+        ),
+    ] = None,
+) -> str | None:
+    # FastAPI passes on the first of several and ignores the rest. A retry that
+    # arrives with them in another order would then be a new message.
+    if len(request.headers.getlist("Idempotency-Key")) > 1:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "duplicate_header",
+                    "loc": ("header", "Idempotency-Key"),
+                    "msg": "Header must be sent only once",
+                }
+            ]
+        )
+
+    return key
+
+
 QUOTA_RETRY_AFTER_SECONDS = 60
 UNAVAILABLE_RETRY_AFTER_SECONDS = 30
 
@@ -321,19 +353,7 @@ def chat(
     conversation_store: Annotated[
         ConversationStoreProtocol, Depends(get_conversation_store)
     ],
-    key: Annotated[
-        str | None,
-        Header(
-            alias="Idempotency-Key",
-            pattern=KEY_PATTERN,
-            description=(
-                "Optional: a new random value, such as a UUID, for each message. "
-                "Send the same value when retrying after an error or a lost "
-                "connection, and the message is answered only once. Remembered "
-                "for 24 hours."
-            ),
-        ),
-    ] = None,
+    key: Annotated[str | None, Depends(get_idempotency_key)],
 ):
 
     # Identity comes from the verified token only. It goes to the tool executor

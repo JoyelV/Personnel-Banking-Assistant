@@ -33,7 +33,7 @@ from tests.fakes import (
     function_call_response,
     text_response,
 )
-from tests.migrations import ROOT
+from tests.migrations import ROOT, migrate
 from tests.postgres import ADMIN, APP, HOST, OWNER
 
 REAL_OPEN = main.open_conversation_store
@@ -108,6 +108,81 @@ def test_app_does_not_start_without_the_tables(configured, empty_database):
     configured(database=empty_database)
 
     with pytest.raises(DatabaseNotReadyError, match="UndefinedTable"):
+        start()
+
+
+def test_app_does_not_start_before_the_migration_of_the_keys(
+    configured, postgres, empty_database, monkeypatch
+):
+    migrate(postgres, empty_database, monkeypatch, "0001")
+    configured(database=empty_database)
+
+    with pytest.raises(DatabaseNotReadyError, match="UndefinedColumn"):
+        start()
+
+
+ACTIVE_KEY = "idempotency_key IS NOT NULL AND status IN ('running', 'completed')"
+
+
+@pytest.mark.parametrize(
+    "index, definition",
+    [
+        # The name is right in every case.
+        pytest.param(
+            "turns_idempotency",
+            f"UNIQUE INDEX turns_idempotency ON turns (conversation_id, idempotency_key) "
+            f"WHERE {ACTIVE_KEY}",
+            id="as in migration 0001",
+        ),
+        pytest.param(
+            "turns_idempotency",
+            f"INDEX turns_idempotency ON turns (customer_id, idempotency_key) "
+            f"WHERE {ACTIVE_KEY}",
+            id="key not unique",
+        ),
+        pytest.param(
+            "turns_idempotency",
+            "UNIQUE INDEX turns_idempotency ON turns (customer_id, idempotency_key) "
+            "WHERE idempotency_key IS NOT NULL AND status = 'running'",
+            id="completed turns not covered",
+        ),
+        pytest.param(
+            "turns_idempotency",
+            "UNIQUE INDEX turns_idempotency ON conversations (customer_id, session_id)",
+            id="on another table",
+        ),
+        pytest.param(
+            "turns_one_running",
+            "UNIQUE INDEX turns_one_running ON turns (conversation_id, id) "
+            "WHERE status = 'running'",
+            id="several running turns",
+        ),
+    ],
+)
+def test_app_does_not_start_with_a_different_index(
+    configured, postgres, database, index, definition
+):
+    with postgres.connect(database, OWNER) as owner:
+        owner.execute(f"DROP INDEX {index}")
+        owner.execute(f"CREATE {definition}")
+    configured(database=database)
+
+    with pytest.raises(DatabaseNotReadyError, match=index):
+        start()
+
+
+def test_app_does_not_start_with_an_index_that_was_not_finished(
+    configured, postgres, database
+):
+    """What a failed CREATE INDEX CONCURRENTLY leaves: right name, not enforced."""
+    with postgres.connect(database, ADMIN) as admin:
+        admin.execute(
+            "UPDATE pg_index SET indisvalid = false "
+            "WHERE indexrelid = 'turns_idempotency'::regclass"
+        )
+    configured(database=database)
+
+    with pytest.raises(DatabaseNotReadyError, match="turns_idempotency"):
         start()
 
 

@@ -136,6 +136,39 @@ def test_invalid_key_is_refused_and_not_repeated(client, fake_gemini, key):
     assert fake_gemini.calls == []
 
 
+@pytest.mark.parametrize(
+    "keys",
+    [("key-A", "key-B"), ("key-A", "key-A"), ("key-A", "not valid"), ("not valid", "key-A")],
+)
+def test_repeated_header_is_refused(client, fake_gemini, keys):
+    headers = [("Idempotency-Key", keys[0]), ("idempotency-key", keys[1])]
+    body = {"session_id": SESSION_ID, "message": CUSTOMER_MESSAGE}
+
+    response = client.post("/chat", headers=headers, json=body)
+
+    assert response.status_code == 422
+    main.ErrorResponse.model_validate(response.json())
+    [detail] = response.json()["error"]["details"]
+    assert detail["field"] == "Idempotency-Key"
+    assert "key-A" not in response.text and "key-B" not in response.text
+    assert fake_gemini.calls == []
+    assert own_conversations.messages(SESSION_ID) == []
+
+    # Neither key was used up.
+    fake_gemini.returns("ok")
+    assert REPLAYED not in ask(client, "key-A").headers
+
+
+def test_repeated_header_without_a_token_is_a_401(fake_gemini):
+    response = TestClient(main.app).post(
+        "/chat",
+        headers=[("Idempotency-Key", "a"), ("Idempotency-Key", "b")],
+        json={"session_id": SESSION_ID, "message": CUSTOMER_MESSAGE},
+    )
+
+    assert response.status_code == 401
+
+
 @pytest.mark.parametrize("key", ["k", "k" * 64, "4f9c2d7e-0b1a-4c3d-9e8f-001122334455"])
 def test_valid_keys(client, fake_gemini, key):
     fake_gemini.returns("ok")

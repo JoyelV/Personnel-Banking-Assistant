@@ -7,7 +7,7 @@
 | Request body | 64 KiB (65,536 bytes), on every address |
 | `message` | 1 to 4,000 characters, with some visible text and no control characters other than tabs and line breaks |
 | `session_id` | 1 to 64 characters: letters, digits, `_` and `-` |
-| `Idempotency-Key` header | Optional; the same characters as `session_id` |
+| `Idempotency-Key` header | Optional, at most once; the same characters as `session_id` |
 
 The body limit is applied first, before the token is checked, and without
 reading the rest of the body (`app/limits.py`). It is large enough for any valid
@@ -30,7 +30,7 @@ message, even one made only of escaped emoji.
 | 409 | `CONVERSATION_BUSY` | The previous message is still being processed |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | The `Idempotency-Key` was already used for a different request |
 | 413 | `REQUEST_TOO_LARGE` | The body is over the limit; the connection is closed |
-| 422 | `INVALID_REQUEST` | Not valid JSON, or a missing or invalid field |
+| 422 | `INVALID_REQUEST` | Not valid JSON, a missing or invalid field, or a repeated `Idempotency-Key` |
 | 502 | `AI_SERVICE_ERROR` | The provider refused the request or sent no usable reply |
 | 502 | `AI_RESPONSE_INCOMPLETE` | The model stopped before finishing, for example at its token limit |
 | 502 | `AI_RESPONSE_BLOCKED` | A content filter stopped the reply; rephrase instead of retrying |
